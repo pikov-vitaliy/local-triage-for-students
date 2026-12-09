@@ -160,7 +160,9 @@ function pack(argv) {
     ? spawnSync(`npm pack --json --pack-destination "${staging}"`, { cwd: pkgDir, encoding: 'utf8', shell: true })
     : spawnSync('npm', ['pack', '--json', '--pack-destination', staging], { cwd: pkgDir, encoding: 'utf8' });
   if (packed.status !== 0) throw new Error(`npm pack: ${packed.stderr}`);
-  const name = JSON.parse(packed.stdout)[0].filename;
+  // npm до 11 отдаёт массив, npm 12 – объект по имени пакета
+  const report = JSON.parse(packed.stdout);
+  const name = (Array.isArray(report) ? report[0] : Object.values(report)[0]).filename;
   const built = path.join(staging, name);
   // окружение разработки репозитория, а в чистом клоне без него – Python из PATH (страж – только стандартная библиотека)
   const venvPython = process.platform === 'win32' ? path.join(ROOT, '.venv', 'Scripts', 'python.exe') : path.join(ROOT, '.venv', 'bin', 'python');
