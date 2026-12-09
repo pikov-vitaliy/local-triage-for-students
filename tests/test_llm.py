@@ -1291,3 +1291,31 @@ def test_match_enum():
     assert llm.match_enum("ложная", allowed) is None
     assert llm.match_enum(1, allowed) is None
     assert llm.match_enum("Частично", ["да", "нет", "частично"]) == "частично"
+
+
+def test_match_enum_english_aliases_of_russian_values():
+    """Бэклог 149: английский синоним русского значения принимается, только если это значение разрешено."""
+    from app.prompts import CWE_FIT, VERDICT_CHANGES, VERDICTS
+    assert llm.match_enum("Partially", CWE_FIT) == "частично"
+    assert llm.match_enum(" yes ", CWE_FIT) == "да"
+    assert llm.match_enum("No.", CWE_FIT) == "нет"
+    assert llm.match_enum("частично", CWE_FIT) == "частично"
+    assert llm.match_enum("unclear", VERDICT_CHANGES) == "неясно"
+    assert llm.match_enum("uncertain", VERDICT_CHANGES) == "неясно"
+    # точное значение важнее синонима, а в списке без русских значений синонимов нет
+    assert llm.match_enum("uncertain", VERDICTS) == "uncertain"
+    assert llm.match_enum("uncertain", ["неясно", "uncertain"]) == "uncertain"
+    assert llm.match_enum("unclear", ["неясно", "uncertain"]) == "неясно"
+    assert llm.match_enum("yes", VERDICTS) is None
+    assert llm.match_enum("maybe", CWE_FIT) is None
+    assert llm.match_enum("yes", iter(CWE_FIT)) == "да"
+
+
+def test_check_answer_accepts_english_cwe_fit_without_retry():
+    """Ответ с cwe_fit на английском проходит проверку, в объект пишется русское значение (бэклог 149)."""
+    from app.prompts import VERDICT_ENUMS
+    obj, problems = llm.check_answer({"verdict": "true_positive", "cwe_fit": "partially"}, ["verdict"], VERDICT_ENUMS)
+    assert problems == []
+    assert obj["cwe_fit"] == "частично"
+    _obj, problems = llm.check_answer({"verdict": "true_positive", "cwe_fit": "maybe"}, ["verdict"], VERDICT_ENUMS)
+    assert problems and "cwe_fit" in problems[0]

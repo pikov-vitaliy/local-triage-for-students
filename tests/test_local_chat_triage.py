@@ -131,6 +131,16 @@ def test_answer_not_by_schema_is_asked_again_then_fails_after_three(web, fake): 
     assert "не по формату" in items_of(web, second["id"])[0]["error"]
 
 
+def test_english_cwe_fit_is_accepted_without_a_second_request(web, fake):  # noqa: F811
+    """Бэклог 149: cwe_fit на английском («partially») принимается с первого ответа, повторного запроса нет."""
+    pid, _profile = local_project(web, fake)
+    total = len(web.app.state.db.sast_queue(pid, "all"))
+    fake.answers += [verdict_answer("true_positive", cwe_fit="partially")] * total
+    result = run(web, pid)
+    assert result["state"] == "done" and result["failed"] == 0 and result["done"] == total, result
+    assert len(fake.chats()) == total  # по одному запросу на находку, без повтора
+
+
 def test_structured_output_failure_falls_back_to_no_format(web, fake):  # noqa: F811
     """502 structured_output_failed (json_object профиля): второй запрос – без response_format, с исходными
     сообщениями; два подряд – ошибка находки с советом «без формата». У внешнего профиля 502 – прежний путь

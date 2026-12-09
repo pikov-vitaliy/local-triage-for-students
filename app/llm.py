@@ -474,12 +474,29 @@ def _enum_key(value: str) -> str:
     return _ENUM_SEPARATORS.sub("_", value.strip().strip("\"'«».,;:!").casefold())
 
 
+# Английские синонимы русских значений перечислений (бэклог 149): при английском интерфейсе модель вместе с текстом
+# ответа переводит и «да», «нет», «частично», «неясно» в cwe_fit и verdict_changes, и такой ответ уходил на повтор.
+# Синоним действует, только если русское значение есть в списке разрешённых; запрос к модели не меняется.
+ENUM_ALIASES: dict[str, tuple[str, ...]] = {
+    "да": ("yes",),
+    "нет": ("no",),
+    "частично": ("partially", "partial", "partly"),
+    "неясно": ("unclear", "uncertain"),
+}
+
+
 def match_enum(value: Any, allowed: Iterable[str]) -> str | None:
-    """Значение из перечисления без учёта регистра, пробелов и дефисов («True-Positive» -> true_positive)."""
+    """Значение из перечисления без учёта регистра, пробелов и дефисов («True-Positive» -> true_positive).
+
+    Точное совпадение важнее синонима из ENUM_ALIASES: «uncertain» в списке вердиктов остаётся вердиктом."""
     if not isinstance(value, str):
         return None
     key = _enum_key(value)
-    return next((a for a in allowed if _enum_key(a) == key), None)
+    allowed = list(allowed)
+    exact = next((a for a in allowed if _enum_key(a) == key), None)
+    if exact is not None:
+        return exact
+    return next((a for a in allowed if key in {_enum_key(s) for s in ENUM_ALIASES.get(a, ())}), None)
 
 
 _NUMBER = re.compile(r"[-+]?\d{1,15}(?:[.,]\d{1,15})?")
