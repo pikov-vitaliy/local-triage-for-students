@@ -12,6 +12,13 @@ JSON (/chat/completions) и один ход диалога с инструмен
     временных ошибок сервера (один раз, с ожиданием Retry-After, не дольше 60 с) и повтор не по формату считаются
     вместе; 402 и сбой после начала передачи («результат неизвестен», LlmError.sent) – без повтора;
   * имена моделей – как у провайдера, без нормализации Ollama (`:latest`, регистр).
+
+Свой сервер – класс local или lan (ADR-0159; только клиент API чат-завершений: у Messages API и OSV признак
+own_server_checks снят): перед каждой отправкой chat_json – свежий GET /models (модели нет или сам GET сорвался –
+пауза прогона), события фаз без потока, один повтор без response_format после ответа POST structured_output_failed
+(расход отклонённой отправки неизвестен – LlmStats.unmetered_sends), 503 после повтора и 404 на POST, когда модели нет
+в свежем /models, – пауза прогона, окно модели из /models, тексты ошибок без «провайдера» и «личного кабинета». Тело
+запроса не меняется.
 """
 
 from __future__ import annotations
@@ -26,9 +33,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app import i18n, model_traffic
-from app.llm import (RAW_KEEP, LlmError, PromptOverflowError, ResolveError, _one_line, _seconds, answer_schema, check_answer,
-                     estimate_tokens, extract_answer, retry_message)
-from app.llm_http import ServerClient, _scrub_error, _scrub_value, track_sent, tracked
+from app.i18n import N_
+from app.llm import (RAW_KEEP, LlmError, PromptOverflowError, ResolveError, SendNotAllowed, _one_line, _seconds,
+                     answer_schema, check_answer, estimate_tokens, extract_answer, retry_message)
+from app.llm_http import INFO_TIMEOUT_S, ServerClient, _scrub_error, _scrub_value, track_sent, tracked
 from app.llm_net import ALLOWED_HOSTS, _ip, _os_error_text, _Target, _TooLarge, external_target, lan_address_ok
 from app.models import LlmStats
 
@@ -63,6 +71,76 @@ def _status_text(status: int) -> str:
         503: "сервер провайдера перегружен",
         504: "сервер провайдера не дождался ответа",
     }.get(status, "ошибка сервера")
+
+
+# Тексты своего сервера (local и lan, ADR-0159): в LlmError и базу уходит русский канонический текст, на языке
+# интерфейса его показывает run_errors.shown_error (SHOWN_TEXTS). Ответы с ошибкой – предложениями целиком (без ответа
+# сервера и с ним): узнаются только тексты своего сервера, тексты внешних провайдеров, Messages API и OSV – как раньше
+OWN_HTTP = {
+    400: (N_("Сервер модели ({base}) ответил HTTP 400 на {path}: запрос не принят – проверьте имя модели, окно "
+             "контекста и формат ответа в профиле."),
+          N_("Сервер модели ({base}) ответил HTTP 400 на {path}: запрос не принят – проверьте имя модели, окно "
+             "контекста и формат ответа в профиле. Ответ сервера: {detail}")),
+    403: (N_("Сервер модели ({base}) ответил HTTP 403 на {path}: доступ запрещён – сервер не принял запрос: проверьте "
+             "ключ профиля и настройки доступа на сервере модели."),
+          N_("Сервер модели ({base}) ответил HTTP 403 на {path}: доступ запрещён – сервер не принял запрос: проверьте "
+             "ключ профиля и настройки доступа на сервере модели. Ответ сервера: {detail}")),
+    502: (N_("Сервер модели ({base}) ответил HTTP 502 на {path}: шлюз сервера модели не получил ответа от движка – "
+             "проверьте, что модель загружена и работает."),
+          N_("Сервер модели ({base}) ответил HTTP 502 на {path}: шлюз сервера модели не получил ответа от движка – "
+             "проверьте, что модель загружена и работает. Ответ сервера: {detail}")),
+    503: (N_("Сервер модели ({base}) ответил HTTP 503 на {path}: сервер модели временно не принимает запросы (пауза "
+             "новых запросов в настройках сервера, запуск или перезапуск движка)."),
+          N_("Сервер модели ({base}) ответил HTTP 503 на {path}: сервер модели временно не принимает запросы (пауза "
+             "новых запросов в настройках сервера, запуск или перезапуск движка). Ответ сервера: {detail}")),
+}
+OWN_BAD_HOST = N_("Сервер модели отклонил имя узла из адреса профиля (403 bad-host). Если это Strata, а триаж работает "
+                  "в Docker: запустите Strata с переменной STRATA_ALLOW_DOCKER_HOST=1 или задайте ключ в Serving и "
+                  "выберите для профиля «Сервер в сети организации» с этим ключом.")
+OWN_TIMEOUT = N_("Нет ответа от сервера модели ({base}) за {seconds} с на {path}. Сервер мог держать запрос в очереди за "
+                 "другими приложениями. Увеличьте «Срок одного обращения» или освободите сервер.")
+# список моделей (/models: проверка перед отправкой, опрос сервера, «Проверить») ждёт INFO_TIMEOUT_S, а не весь срок
+# профиля; проверка перед отправкой (_post) – и не дольше остатка общего срока обращения, перед повтором он бывает
+# меньше INFO_TIMEOUT_S (ревью кода, круг 2)
+OWN_MODELS_TIMEOUT = N_("Нет ответа от сервера модели ({base}) за {seconds} с на запрос списка моделей {path}: сервер "
+                        "перегружен или не отвечает. Этот запрос ждёт до {limit} с, а перед отправкой запроса модели – "
+                        "и не дольше остатка «Срока одного обращения»: перед повторной отправкой остаток бывает меньше "
+                        "{limit} с.")
+OWN_FORMAT_FAILED = N_("Модель ответила не по формату, сервер отклонил ответ своей проверкой (structured_output_failed). "
+                       "Поставьте в профиле «Формат ответа» – «без формата»: ответ проверит приложение.")
+OWN_MODEL_MISSING = N_("Модели «{model}» нет в списке моделей сервера: загрузите её на сервере модели.")
+SHOWN_TEXTS = (*(text for pair in OWN_HTTP.values() for text in pair), OWN_BAD_HOST, OWN_TIMEOUT, OWN_MODELS_TIMEOUT,
+               OWN_FORMAT_FAILED, OWN_MODEL_MISSING)
+STRUCTURED_FAILED = "structured_output_failed"  # код ответа сервера: модель ответила не по формату его проверки
+_KNOWN_CODES = (STRUCTURED_FAILED, "bad-host")
+
+
+def _error_code(body: bytes) -> str:
+    """Код ошибки из тела ответа: error.code, error.type или code верхнего уровня (у Strata – {"error": "…", "code":
+    "bad-host"} и {"error": {"type": "structured_output_failed", …}}); известный коду своего сервера – первым."""
+    try:
+        parsed = json.loads(body[:64 * 1024].decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    error = parsed.get("error")
+    found = [error.get("code"), error.get("type")] if isinstance(error, dict) else []
+    codes = [c for c in (*found, parsed.get("code")) if isinstance(c, str) and c]
+    return next((c for c in codes if c in _KNOWN_CODES), codes[0] if codes else "")
+
+
+def _window(value: Any) -> int | None:
+    """Окно модели из записи /models: целое число больше 0, иначе неизвестно."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _emit(progress: Callable[[dict[str, Any]], Any] | None, event: dict[str, Any]) -> None:
+    if progress is not None:
+        try:
+            progress(event)
+        except Exception:
+            pass  # отказ необязательного наблюдателя не меняет ответ и проверку модели
 
 
 def _error_detail(body: bytes) -> str:
@@ -155,6 +233,9 @@ class ChatCompletionsClient(ServerClient):
     """Клиент API чат-завершений. Параметры профиля (снимка исполнителя) задаёт вызывающий: response_mode, thinking,
     effort, max_output, context_window."""
 
+    # ветки своего сервера (класс local или lan, ADR-0159): у наследника Messages API их нет, клиент OSV снимает признак
+    own_server_checks = True
+
     def __init__(self, url: str, timeout: float = 600) -> None:
         super().__init__(url, timeout)
         self.trust = "external"
@@ -167,6 +248,10 @@ class ChatCompletionsClient(ServerClient):
         self.generate_path = "/chat/completions"  # путь генерации протокола (у Messages API – /messages)
         self.retry_statuses: tuple[int, ...] = RETRY_STATUSES  # статусы с одним повтором (у Messages API + 529)
         self.protocol_name = "API чат-завершений"  # в текстах диагностики
+
+    def _own_server(self) -> bool:
+        """Свой сервер API чат-завершений: этот компьютер или сеть организации (класс читается во время запроса)."""
+        return self.trust in ("local", "lan") and self.own_server_checks
 
     # ---------------------------------------------------------------- адрес
 
@@ -213,8 +298,19 @@ class ChatCompletionsClient(ServerClient):
                            "выполняются: укажите адрес сервера напрямую.", status=status)
         if status >= 400:
             detail = model_traffic.scrub(_error_detail(body), secrets)
-            error = LlmError(f"Сервер модели ({t.base}) ответил HTTP {status} на {path}: {_status_text(status)}."
-                             + (f" Ответ сервера: {detail[:200]}" if detail else ""), status=status, detail=detail)
+            own = self._own_server()
+            code = _error_code(body) if own else ""  # код ответа читают только ветки своего сервера (ADR-0159)
+            if own and status == 403 and code == "bad-host":
+                message = OWN_BAD_HOST
+            elif own and status in OWN_HTTP:  # тексты 400, 403, 502 и 503 без «провайдера» и «личного кабинета»
+                plain, with_detail = OWN_HTTP[status]
+                message = (with_detail.format(base=t.base, path=path, detail=detail[:200]) if detail
+                           else plain.format(base=t.base, path=path))
+            else:
+                message = (f"Сервер модели ({t.base}) ответил HTTP {status} на {path}: {_status_text(status)}."
+                           + (f" Ответ сервера: {detail[:200]}" if detail else ""))
+            error = LlmError(message, status=status, detail=detail)
+            error.error_code = code
             error.retry_after = _retry_after(headers)
             raise _scrub_error(error, secrets)
         if not body.strip():
@@ -233,9 +329,12 @@ class ChatCompletionsClient(ServerClient):
         return LlmError(f"Сервер модели не отвечает по адресу {t.base}: соединение не установлено. Проверьте адрес "
                         "в профиле и доступ к сети.")
 
-    @staticmethod
-    def _transport_error(error: BaseException, t: _Target, path: str, timeout: float, expired: bool) -> LlmError:
+    def _transport_error(self, error: BaseException, t: _Target, path: str, timeout: float, expired: bool) -> LlmError:
         if expired or isinstance(error, TimeoutError):
+            if self._own_server():  # свой сервер мог держать запрос в очереди за другими приложениями
+                text = OWN_MODELS_TIMEOUT if path == "/models" else OWN_TIMEOUT
+                return LlmError(text.format(base=t.base, seconds=max(1, round(timeout)), path=path,
+                                            limit=max(1, round(INFO_TIMEOUT_S))))
             return LlmError(f"Нет ответа от сервера модели ({t.base}) за {_seconds(timeout)} на {path}.")
         if isinstance(error, _TooLarge):
             return LlmError(f"Ответ сервера модели ({t.base}) на {path} слишком большой.")
@@ -265,8 +364,8 @@ class ChatCompletionsClient(ServerClient):
         self._models_memo = (now, items)
         return items
 
-    def _models(self) -> list[dict[str, Any]]:
-        data = self._request("/models")
+    def _models(self, timeout: float = INFO_TIMEOUT_S) -> list[dict[str, Any]]:
+        data = self._request("/models", timeout=timeout)
         items = data.get("data") if isinstance(data, dict) else None
         if not isinstance(items, list):
             raise LlmError(f"В ответе /models нет списка моделей: по адресу {self.check_url()}, похоже, не "
@@ -280,11 +379,33 @@ class ChatCompletionsClient(ServerClient):
 
     @tracked
     def list_models(self) -> list[dict[str, Any]]:
-        """Модели провайдера в общем виде (как у Ollama): name = id; объём, параметры и возможности неизвестны."""
+        """Модели провайдера в общем виде (как у Ollama): name = id; объём, параметры и возможности неизвестны. Окно
+        модели – только у своего сервера, из поля context_length записи (у Strata – окно загруженной модели)."""
+        own = self._own_server()
         result = [{"name": str(item["id"]).strip(), "size": 0, "digest": "", "params": "", "quant": "",
-                   "family": str(item.get("owned_by") or ""), "context_length": None, "capabilities": None}
+                   "family": str(item.get("owned_by") or ""),
+                   "context_length": _window(item.get("context_length")) if own else None, "capabilities": None}
                   for item in self._models_once()]
         return sorted(result, key=lambda x: x["name"].casefold())
+
+    def _check_model(self, name: str, timeout: float) -> None:
+        """Свой сервер: модель – в свежем списке /models (без памяти _models_once): модель могли выгрузить, тогда
+        сервер отвечал бы другим обработчиком. Модели нет или сам запрос /models сорвался – LlmError с
+        server_unavailable (прогон на паузе, находка в очереди): запрос с кодом не ушёл."""
+        try:
+            items = self._models(timeout=timeout)
+        except SendNotAllowed:
+            raise
+        except LlmError as error:
+            if self.before_send is not None:
+                self.before_send()  # профиль выключили – своя причина, а не «сервер не отвечает»
+            # разовый сбой проверки не делает находку ошибкой: опрос «сервер жив» после него мог бы уже ответить
+            error.server_unavailable = True
+            raise
+        if name not in {str(item.get("id") or "").strip() for item in items}:
+            error = LlmError(OWN_MODEL_MISSING.format(model=name))
+            error.server_unavailable = True
+            raise error
 
     def ps(self) -> list[dict[str, Any]]:
         return []
@@ -343,7 +464,8 @@ class ChatCompletionsClient(ServerClient):
 
     def _post(self, body: dict[str, Any], budget: dict[str, Any]) -> dict[str, Any]:
         """Одна отправка с допуском и не больше одного повтора после 429 и временных ошибок сервера – в общем
-        бюджете обращения (budget: sends, deadline)."""
+        бюджете обращения (budget: sends, deadline). budget["check_model"] (chat_json своего сервера) – перед каждой
+        попыткой, и перед повтором, свежая проверка модели в /models и событие request_started для budget["progress"]."""
         limit = int(budget.get("max_sends") or MAX_SENDS)
         while True:
             # предел отправок и общий срок проверяются до отправки и до счётчика: запрос не уходит, исход известен
@@ -357,6 +479,13 @@ class ChatCompletionsClient(ServerClient):
                                reason="deadline")
             if self.before_send is not None:
                 self.before_send()
+            if budget.get("check_model"):
+                self._check_model(budget["check_model"], min(INFO_TIMEOUT_S, left))
+                left = budget["deadline"] - time.monotonic()
+                if left <= 0:
+                    raise LlmError(f"Истёк срок обращения к модели ({int(self.timeout)} с): ответ не получен.",
+                                   reason="deadline")
+                _emit(budget.get("progress"), {"event": "request_started", "attempt": budget["sends"] + 1})
             budget["sends"] += 1
             try:
                 return self._request(self.generate_path, body, timeout=left)
@@ -427,23 +556,47 @@ class ChatCompletionsClient(ServerClient):
         response_format = self._response_format(fields, required, enums, types)
         history = [dict(m) for m in messages]
         budget = {"sends": 0, "http_retried": False, "deadline": time.monotonic() + self.timeout}
+        own = self._own_server()
+        if own:  # свой сервер: модель – перед каждой отправкой, фазы без потока – событиями (ADR-0159)
+            budget.update(check_model=name, progress=progress)
         started = time.monotonic()
         totals = {"prompt_tokens": 0, "completion_tokens": 0, "reasoning_tokens": 0, "cache_hit_tokens": 0}
         content = ""
         problems: list[str] = []
         think_label = ",".join(p for p in (self.thinking, self.effort) if p) or "-"
+        # отправки, которые сервер отклонил своей проверкой формата (502 structured_output_failed): модель ответ
+        # сгенерировала, а расхода в ответе нет – замеры обращения неполные
+        unmetered = {"sends": 0}
 
         def stats() -> LlmStats:
             return LlmStats(model=name, prompt_tokens=totals["prompt_tokens"], output_tokens=totals["completion_tokens"],
                             eval_tps=0.0, prompt_tps=0.0, total_s=round(time.monotonic() - started, 3), load_s=0.0,
                             attempts=budget["sends"], think=think_label, reasoning_tokens=totals["reasoning_tokens"],
-                            cache_hit_tokens=totals["cache_hit_tokens"], timing="app")
+                            cache_hit_tokens=totals["cache_hit_tokens"], timing="app",
+                            unmetered_sends=unmetered["sends"])
 
         try:
             with track_sent():
                 while True:
                     self._check_size(history, limit, response_format)
-                    data = self._post(self._body(name, history, limit, response_format, None), budget)
+                    try:
+                        data = self._post(self._body(name, history, limit, response_format, None), budget)
+                    except LlmError as e:
+                        # откат формата – только по ответу POST: сбой проверки модели перед отправкой (GET /models,
+                        # server_unavailable) с тем же кодом – пауза прогона, а не повтор без формата
+                        if (not (own and e.status == 502 and e.error_code == STRUCTURED_FAILED)
+                                or e.server_unavailable):
+                            raise
+                        unmetered["sends"] += 1
+                        if response_format is None:
+                            raise LlmError(OWN_FORMAT_FAILED, detail=e.detail, reason="bad_format") from None
+                        # сервер отклонил ответ своей проверкой формата, текста модели в ответе нет: один повтор без
+                        # response_format с исходными сообщениями, в том же бюджете (ADR-0159)
+                        response_format = None
+                        history = [dict(m) for m in messages]
+                        continue
+                    if own:
+                        _emit(progress, {"event": "response_done"})
                     usage = _usage(data)  # расход – до проверки структуры: он оплачен и при ответе не по протоколу
                     for key in totals:
                         totals[key] += usage[key]
@@ -477,6 +630,28 @@ class ChatCompletionsClient(ServerClient):
         except LlmError as e:
             if e.stats is None:
                 e.stats = stats()
+            if unmetered["sends"]:
+                # расход отклонённой отправки неизвестен – и у отказа по окну на повторе (у PromptOverflowError признак
+                # класса False: он про счёт самой модели, ревью кода, круг 2)
+                e.stats_partial = True  # type: ignore[attr-defined]
+            if own:
+                # следующий опрос сервера (жив ли он, app/triage.py) – свежим GET /models, а не по памяти списка
+                self._models_memo = None
+                if e.status == 503:  # повтор уже был: сервер временно не принимает запросы – пауза прогона
+                    e.server_unavailable = True
+                elif e.status == 404 and not e.server_unavailable:
+                    # POST ответил 404: модель могли выгрузить после проверки перед отправкой – свежий /models; модели
+                    # нет (или сам запрос сорвался) – пауза прогона, находка в очереди; модель есть – окончательная
+                    # ошибка POST: второй опрос сервера не нужен
+                    try:
+                        if self.before_send is not None:
+                            self.before_send()  # профиль выключили – своя причина, как перед проверкой в _post
+                        self._check_model(name, INFO_TIMEOUT_S)
+                    except LlmError as gone:
+                        if gone.stats is None:
+                            gone.stats = e.stats
+                        raise _scrub_error(gone, self._secrets) from None
+                    e.final_error = True
             raise _scrub_error(e, self._secrets) from None
 
     @tracked

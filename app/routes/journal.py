@@ -114,7 +114,9 @@ def export_csv(request: Request):
                   row['new_answers'], r['cached'], r['failed'], r['skipped'], row['active_seconds'],
                   row['tokens_per_second'], r['prompt_version'], row['snapshot'].get('workload_sha256', ''),
                   gpu.get('name'),gpu.get('memory_total_mb'),passport.get('host_memory_total'),len(environments),
-                  model.get('digest'),model.get('quant'),(passport.get('options') or {}).get('num_ctx'),
+                  model.get('digest'),model.get('quant'),
+                  # окно: num_ctx Ollama или окно профиля удалённого API (паспорт по снимку, ADR-0159)
+                  (passport.get('options') or {}).get('num_ctx') or (passport.get('options') or {}).get('context_window'),
                   detail['context_sha256'],detail['verdicts'].get('true_positive',0),detail['verdicts'].get('false_positive',0),
                   detail['verdicts'].get('uncertain',0),detail['agreement_pct'],detail['review_denominator'],
                   detail['provider']['name'],detail['provider']['where']]

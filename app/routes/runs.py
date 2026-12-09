@@ -18,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.db import FINAL_RUN_STATES
 from app.llm import norm_model_name
-from app.executors import executor_label
+from app.executors import executor_label, own_chat_server
 from app.routes.common import (MAX_NAME, collector_of, db_of, metrics_of, project_or_404, redirect, render,
                                runner_of)
 from app.routes.projects import project_response
@@ -69,23 +69,29 @@ def status_payload(request: Request, run_id: int) -> dict | None:
     if status["current"] and status["current"].get("rule"):
         status["current"]["rule"] = rule_text(status["current"]["rule"])
     if status["current"]:
-        status["current"]["phase_label"] = PHASE_LABELS.get(status["current"]["phase"], "")
+        phase = status["current"]["phase"]
+        if phase == "waiting" and status["remote_executor"]:  # удалённый API отвечает без потока: фрагментов нет
+            phase = "waiting_answer"
+        status["current"]["phase_label"] = PHASE_LABELS.get(phase, "")
         fid = status["current"].get("finding_id")
         status["current"]["url"] = f"/projects/{pid}/findings/{fid}" if fid else None
+    run_row = db_of(request).get_run(run_id)
+    execution = db_of(request).get_execution((run_row or {}).get("execution_id"))
+    # тайм-аут и обрыв связи своего сервера API чат-завершений – «модель недоступна»; у остальных – как раньше (ADR-0159)
+    own = own_chat_server(execution)
     for item in status["feed"]:
         item["url"] = f"/projects/{pid}/findings/{item['finding_id']}" if item.get("finding_id") else None
         item["verdict_label"] = VERDICT_LABELS.get(item.get("verdict") or "", "")
         item["state_label"] = ITEM_STATE_LABELS.get(item["state"], item["state"])
-        item["error_label"] = error_label(item["error"]) if item.get("error") else ""
+        item["error_label"] = error_label(item["error"], own) if item.get("error") else ""
         item["error"] = shown_error(item.get("error"))  # видимый текст – на языке интерфейса, в базе – русский
         if item.get("rule"):  # категория учебных примеров – на языке интерфейса, в базе – как в выгрузке
             item["rule"] = rule_text(item["rule"])
-    status["errors"] = group_run_errors(db_of(request).run_errors(run_id), pid)
+    status["errors"] = group_run_errors(db_of(request).run_errors(run_id), pid, own)
     if status.get("slow_model"):  # строка медленного режима хранится в журнале прогона по-русски
         status["slow_model"]["text"] = shown_error(status["slow_model"].get("text"))
-    run_row = db_of(request).get_run(run_id)
     # метрики сервера, на котором идёт этот прогон (снимок исполнителя); прогон до 0.9.12 – профиль приложения
-    status["metrics"] = metrics_of(request, db_of(request).get_execution((run_row or {}).get("execution_id")))
+    status["metrics"] = metrics_of(request, execution)
     status['observed_at'] = time.time()
     status["run_model"] = run_model_entry(status["metrics"], status["run"]["model"])
     status["collector"] = collector_of(request)  # сборщик метрик компьютера: предупреждение на странице (HOSTCOL-01)

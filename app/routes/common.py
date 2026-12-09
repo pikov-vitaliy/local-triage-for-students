@@ -344,6 +344,10 @@ def render(request: Request, name: str, context: dict, status_code: int = 200) -
             "settings": settings_of(request),
             # подвал говорит правду о том, куда уходит код (ADR-0102): есть включённый сервер в сети – и туда
             "lan_in_use": any(p.get("enabled") and p.get("trust") == "lan" for p in providers),
+            # ...включённый сервер API чат-завершений этого компьютера: приложение проверяет только его адрес, поэтому
+            # подвал не обещает «код не покидает компьютер» (ADR-0159 п. 4)
+            "own_chat_in_use": any(p.get("enabled") and p.get("trust") == "local" and p.get("kind") == "chat_completions"
+                                   for p in providers),
             # ...а есть включённый внешний профиль – и об интернете: код уходит ему только у проектов с отметкой «код не
             # секретный» (ADR-0104); прежний текст «внешних запросов интерфейс не делает» был неправдой
             "external_in_use": any(p.get("enabled") and p.get("trust") == "external" for p in providers),

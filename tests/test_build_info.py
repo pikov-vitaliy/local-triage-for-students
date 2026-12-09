@@ -123,6 +123,20 @@ def test_failed_status_is_not_clean(monkeypatch, tmp_path):
     assert bi._from_git(tmp_path) == ("abc1234", None) and calls == ["rev-parse", "status"]
 
 
+def test_git_does_not_inherit_stdin(monkeypatch, tmp_path):
+    """Стенд npm: stdin процесса читает поток остановки app/serve.py – git его не наследует, иначе на Windows запуск
+    приложения из рабочей копии зависал в create_app (test_serve_stops_gracefully_when_stdin_closes)."""
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, stdout="abc1234\n", stderr="")
+
+    monkeypatch.setattr(bi.subprocess, "run", fake_run)
+    bi._git(tmp_path, "rev-parse", "--short", "HEAD")
+    assert seen.get("stdin") is subprocess.DEVNULL
+
+
 def test_build_scripts_pass_build_arguments():
     """Аргументы сборки доходят до образа: compose → Dockerfile ARG/ENV; start.ps1 ставит их без падения на ошибках git;
     сборка ВМ берёт коммит из ревизии подготовленных исходников."""

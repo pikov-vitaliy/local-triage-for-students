@@ -19,7 +19,7 @@ from typing import Any, Mapping
 
 from app import i18n, profile_gate
 from app.storage.postgresql import CommitUnknown
-from app.executors import KINDS, MAX_NUM_CTX, MIN_NUM_CTX, REMOTE_KINDS, THINK_RULES
+from app.executors import CHAT_CODE_TRUSTS, KINDS, MAX_NUM_CTX, MIN_NUM_CTX, REMOTE_KINDS, THINK_RULES
 from app.llm import LlmError
 from app.llm_net import (ALLOWED_HOSTS, TRUST_CLASSES, _getaddrinfo, _ip, external_enabled, lan_address_ok,
                          normalize_addresses)
@@ -46,8 +46,8 @@ def check_values(values: Mapping[str, Any]) -> dict[str, Any]:
         raise ProfileInvalid(i18n._("Протокол сервера «{kind}» не поддерживается: Ollama, API чат-завершений или "
                                     "Anthropic Messages API.", kind=clean['kind']))
     if "trust" in clean and clean["trust"] not in TRUST_CLASSES:
-        raise ProfileInvalid(i18n._("Класс доверия «{trust}» не поддерживается: только «этот компьютер» (local) и "
-                                    "«сеть организации» (lan).", trust=clean['trust']))
+        raise ProfileInvalid(i18n._("Класс доверия «{trust}» не поддерживается: «этот компьютер» (local), «сеть "
+                                    "организации» (lan) или «интернет» (external).", trust=clean['trust']))
     if "auth" in clean and clean["auth"] not in AUTH_MODES:
         raise ProfileInvalid(i18n._("Способ входа «{auth}» не поддерживается.", auth=clean['auth']))
     if "confirmed_addresses" in clean:
@@ -67,8 +67,9 @@ def check_external(planned: Mapping[str, Any], creating: bool = False) -> None:
         raise ProfileInvalid(i18n._(EXTERNAL_OFF))
 
 
-DEFAULT_UNFIT = i18n.N_("Профиль по умолчанию для разбора кода: Ollama – только на этом компьютере или на сервере в "
-                        "сети организации; API чат-завершений или Messages API – только внешний провайдер (интернет).")
+DEFAULT_UNFIT = i18n.N_("Messages API в сети организации не может быть профилем по умолчанию для разбора кода: код ему "
+                        "не отправляется. Подходят Ollama и API чат-завершений этого компьютера или сети организации и "
+                        "внешние профили.")
 MESSAGES_LOCAL = i18n.N_("Anthropic Messages API – внешний провайдер или шлюз в сети организации: вариант «этот "
                          "компьютер» для него не предлагается.")
 # отказ выключить профиль по умолчанию: форма отмечает поле «Профиль включён» (routes/providers.py)
@@ -76,14 +77,16 @@ DEFAULT_NOT_OFF = i18n.N_("Профиль по умолчанию для раз�
 
 
 def code_default_ok(planned: Mapping[str, Any]) -> bool:
-    """Годится ли профиль в умолчание для разбора кода: Ollama (local или lan) или внешний удалённый API (external) –
-    решение владельца 21.11.2026. Внешнему API код уходит только проекту с отметкой «код не секретный»: это проверяет
+    """Годится ли профиль в умолчание для разбора кода – то же правило, что executors.code_profile_fits, без проекта:
+    Ollama и API чат-завершений этого компьютера или сети организации (ADR-0159) или внешний удалённый API (external,
+    решение владельца 21.11.2026). Внешнему API код уходит только проекту с отметкой «код не секретный»: это проверяет
     executors.choose_profile при каждом разборе, проекту без отметки разбор откажет с объяснением."""
     kind, trust = str(planned.get("kind") or "ollama"), str(planned.get("trust") or "")
     if kind == "ollama":
         return trust in ("local", "lan")
-    # удалённый API разбирает код только как внешний профиль (executors.code_profile_fits): локальный или сетевой
-    # сервер API чат-завершений умолчанием для кода не годится – разбор с ним не запустился бы ни у одного проекта
+    if kind == "chat_completions" and trust in CHAT_CODE_TRUSTS:
+        return True
+    # Messages API в сети организации код не разбирает (executors.code_profile_fits)
     return trust == "external"
 
 
@@ -242,6 +245,10 @@ TRUST_LABELS = i18n.Labels({
     "lan": "Сервер в сети организации – код уходит только на подтверждённые адреса",
     "external": "Интернет – внешний провайдер по ключу API (код – только проектам с отметкой «код не "
                 "секретный»; исследование компонентов – обезличенный состав)"})
+# подпись класса у удалённых API (форма показывает её вместо подписи Ollama): у сервера API чат-завершений приложение
+# проверяет только адрес, исполняет ли он модель сам – нет (ADR-0159 п. 4)
+OWN_CHAT_TRUST_LABELS = i18n.Labels({
+    "local": "Этот компьютер – приложение проверяет, что адрес сервера принадлежит этому компьютеру"})
 KIND_LABELS = i18n.Labels({
     "ollama": "Ollama", "chat_completions": "API чат-завершений (внешний провайдер или совместимый сервер)",
     "messages": "Anthropic Messages API (внешний провайдер или совместимый шлюз)"})
@@ -338,10 +345,12 @@ DEEPSEEK_RECOMMENDED: dict[str, Any] = {
 # Подсказки к полям раздела «Дополнительно»: что это простыми словами и что ставить для DeepSeek
 ADVANCED_HINTS = i18n.Labels({
     "response_mode": "В каком виде модель присылает ответ. Для DeepSeek – json_object: приложение само проверит, что "
-                     "ответ полный.",
+                     "ответ полный. Для сервера на этом компьютере или в сети организации – «без формата»: отказ сервера "
+                     "в своей проверке формата «Пробный ответ» не ловит, ответ проверяет приложение.",
     "thinking": "Модель сначала рассуждает, потом отвечает: точнее, но дольше. Для DeepSeek – «включено» (так у "
                 "провайдера по умолчанию).",
-    "effort": "Насколько глубоко рассуждать: low – быстрее, high – точнее, max – дольше всех. Для DeepSeek – high.",
+    "effort": "Насколько глубоко рассуждать: low – быстрее, high – точнее, max – дольше всех. Для DeepSeek – high. Для "
+              "Strata – none: без этого поля она рассуждает на уровне high.",
     "context_window": "Сколько текста модель видит за раз: задание, код и ответ вместе. У deepseek-flash – 1 000 000.",
     "max_output": "Самый длинный ответ модели вместе с рассуждением. Для DeepSeek – 65536: так у провайдера по "
                   "умолчанию при рассуждении. Меньше – ответ может оборваться.",
@@ -357,6 +366,14 @@ PRESETS: dict[str, dict[str, Any]] = {
                  **DEEPSEEK_RECOMMENDED},
     "ollama-local": {"name": i18n.N_("Ollama на этом компьютере"), "kind": "ollama", "trust": "local",
                      "base_url": "http://127.0.0.1:11434", "default_model": "gpt-oss:20b", "requires_key": False},
+    # сервер API чат-завершений на этом компьютере, например Strata (ADR-0159): без формата ответа (формат проверяет
+    # приложение), без рассуждения (none; без поля Strata рассуждает на уровне high), окно – из /models Strata, срок
+    # обращения – меньше предела шлюза Strata без потока (около 300 с); адрес в Docker подменяет provider_new
+    "chat-local": {"name": i18n.N_("Сервер API чат-завершений на этом компьютере"), "kind": "chat_completions",
+                   "trust": "local", "base_url": "http://127.0.0.1:47831/v1",
+                   "default_model": "qwen4-35b-a3b-ud-q4_k_xl", "requires_key": False, "response_mode": "none",
+                   "thinking": "", "effort": "none", "context_window": "65536", "max_output": "8192",
+                   "chat_timeout_s": "290", "retry_on_drop": False, "search_on": False},
 }
 
 

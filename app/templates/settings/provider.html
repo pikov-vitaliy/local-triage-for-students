@@ -47,10 +47,11 @@
     <fieldset class="field">
       <legend class="field-label">{{ _("Сервер") }}</legend>
       {% for trust, label in trust_labels.items() %}
-      <label class="radio"><input type="radio" name="trust" value="{{ trust }}"{% if values.trust == trust %} checked{% endif %}{% if trust == "external" and not external_on and values.trust != "external" %} disabled{% endif %}{{ invalid("trust") }}> {{ label }}</label>
+      <label class="radio"><input type="radio" name="trust" value="{{ trust }}"{% if values.trust == trust %} checked{% endif %}{% if trust == "external" and not external_on and values.trust != "external" %} disabled{% endif %}{{ invalid("trust") }}> {% if trust in own_chat_trust_labels %}<span class="provider-ollama">{{ label }}</span><span class="provider-chat">{{ own_chat_trust_labels[trust] }}</span>{% else %}{{ label }}{% endif %}</label>
       {% endfor %}
       {% if not external_on %}<span class="field-hint" id="external-off">{{ _("Интернет выключен на этой установке: внешние провайдеры включаются запуском приложения с LLM_EXTERNAL=1 (строка в .env).") }}</span>{% endif %}
       {{ field_error("trust") }}
+      <span class="field-hint provider-own-chat" id="provider-own-chat-note">{{ _("Вы отвечаете за то, чтобы выбранный сервер исполнял модель сам.") }}</span>
     </fieldset>
     <div class="inline-form">
       <label class="field grow">
@@ -108,7 +109,7 @@
   {% if not fixed %}
   <section class="panel" aria-labelledby="key-title" id="provider-key">
     <h2 id="key-title">{{ _("Ключ API") }}</h2>
-    <p class="hint">{{ _("Для внешнего провайдера и сервера в сети, который требует ключ. Ключ хранится файлом в папке данных и привязан к адресу сервера: в базу и на страницы не попадает, из журнала обмена вырезается заголовок с ключом. Смена адреса удаляет ключ.") }}</p>
+    <p class="hint">{{ _("Для внешнего провайдера и сервера в сети, который требует ключ. Ключ хранится в базе приложения и привязан к адресу сервера: на страницы не попадает, из журнала обмена вырезается заголовок с ключом; копии базы содержат ключ. Смена адреса удаляет ключ.") }}</p>
     <label class="check"><input type="checkbox" name="requires_key" value="1"{% if values.requires_key %} checked{% endif %}> {{ _("Сервер требует ключ") }}</label>
     {% if check.key_handle %}<p class="callout callout-info small" id="key-not-saved">{% if check.key_used %}{{ _("Ключ использован для проверки и запомнен до «Сохранить» – вводить его снова не нужно, пока адрес сервера и подтверждённые адреса те же (ключ – только в памяти приложения, не дольше 15 минут; страница его не показывает).") }}{% else %}{{ _("Ключ запомнен до «Сохранить» – вводить его снова не нужно, пока адрес сервера и подтверждённые адреса те же (ключ – только в памяти приложения, не дольше 15 минут; страница его не показывает).") }}{% endif %}</p>{% elif check.key_entered %}<p class="callout callout-info small" id="key-not-saved">{{ _("Введённый ключ не сохранён: страница ключ не показывает. Введите его ещё раз и нажмите «Сохранить».") }}</p>{% endif %}
     <label class="field">
@@ -222,12 +223,12 @@
     {{ field_error("enabled") }}
     <label class="check provider-code-default"><input type="checkbox" name="default_code" value="1"{% if values.default_code %} checked{% endif %}{{ invalid("default_code") }}> {{ _("По умолчанию для разбора кода во всех проектах") }}</label>
     {{ field_error("default_code") }}
-    {% if not fixed %}<p class="field-hint provider-chat-only" id="provider-code-default-note">{{ _("Профиль по умолчанию действует на все проекты, где свой профиль не выбран. Внешнему провайдеру код уходит только проекту с отметкой «код не секретный» (у проектов учебных примеров и Demo Library она стоит сразу; у других проектов ставится в параметрах проекта после предпросмотра). Проекту без отметки разбор через этот профиль откажет – выберите для него другой профиль в «Параметрах проекта».") }}</p>{% endif %}
+    {% if not fixed %}<p class="field-hint provider-external-only" id="provider-code-default-note">{{ _("Профиль по умолчанию действует на все проекты, где свой профиль не выбран. Внешнему провайдеру код уходит только проекту с отметкой «код не секретный» (у проектов учебных примеров и Demo Library она стоит сразу; у других проектов ставится в параметрах проекта после предпросмотра). Проекту без отметки разбор через этот профиль откажет – выберите для него другой профиль в «Параметрах проекта».") }}</p>{% endif %}
   </section>
 
   <div class="actions">
     <button type="submit" name="action" value="save" class="btn btn-primary" id="provider-save">{{ _("Сохранить") }}</button>
-    {% if profile %}<button type="submit" name="action" value="probe" class="btn" data-busy="{{ _("Сохраняю и жду ответ…") }}" id="provider-probe">{% if not fixed %}{{ _("Сохранить и пробный ответ") }}{% else %}{{ _("пробный ответ") }}{% endif %}{% if profile.kind != "ollama" %} {{ _("(расходует токены)") }}{% endif %}</button>{% endif %}
+    {% if profile %}<button type="submit" name="action" value="probe" class="btn" data-busy="{{ _("Сохраняю и жду ответ…") }}" id="provider-probe">{% if not fixed %}{{ _("Сохранить и пробный ответ") }}{% else %}{{ _("пробный ответ") }}{% endif %}{% if profile.trust == "external" %} {{ _("(расходует токены)") }}{% endif %}</button>{% endif %}
     {% if profile and profile.kind in ("chat_completions", "messages") %}<button type="submit" name="action" value="search_check" class="btn" data-busy="{{ _("Сохраняю и ищу…") }}" id="provider-search-check">{{ _("Сохранить и проверить поиск (расходует запрос)") }}</button>{% endif %}
     <a href="/settings/providers" class="btn btn-ghost">{{ _("К списку") }}</a>
   </div>

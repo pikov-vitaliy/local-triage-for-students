@@ -166,6 +166,8 @@ class MessagesClient(ChatCompletionsClient):
     """Клиент Messages API. Параметры профиля задаёт вызывающий: response_mode (tool, tool_strict, none),
     max_output, context_window, fallback_model; рассуждение не передаётся."""
 
+    own_server_checks = False  # ветки своего сервера API чат-завершений (ADR-0159) – не для Messages API
+
     def __init__(self, url: str, timeout: float = 600) -> None:
         super().__init__(url, timeout)
         self.response_mode = "tool"

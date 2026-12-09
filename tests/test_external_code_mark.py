@@ -71,7 +71,9 @@ def test_code_profile_fits_the_project_only_with_the_mark():
     assert code_profile_fits(ollama, None) and code_profile_fits({"kind": "ollama", "trust": "lan"}, {})
     assert not code_profile_fits(chat_ext, None) and not code_profile_fits(chat_ext, {"external_allowed": 0})
     assert code_profile_fits(chat_ext, {"external_allowed": 1})
-    assert not code_profile_fits({"kind": "chat_completions", "trust": "local"}, {"external_allowed": 1})
+    # сервер API чат-завершений своего контура разбирает код наравне с Ollama, с отметкой и без (ADR-0159)
+    assert code_profile_fits({"kind": "chat_completions", "trust": "local"}, {"external_allowed": 1})
+    assert code_profile_fits({"kind": "chat_completions", "trust": "local"}, None)
     assert not code_profile_fits({"kind": "ollama", "trust": "external"}, {"external_allowed": 1})
 
 

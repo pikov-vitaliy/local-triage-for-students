@@ -24,7 +24,11 @@ _BUILT = re.compile(r"^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$")
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess | None:
     try:
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=3)
+        # stdin – пустой, как у nvidia-smi (app/metrics.py): унаследованный stdin стенда npm читает поток остановки
+        # app/serve.py, и на Windows git не завершается, пока идёт это чтение; timeout=3 не спасает – убивается только
+        # обёртка cmd\git.exe, настоящий git держит каналы вывода, и subprocess.run ждёт их без срока
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=3,
+                              stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
 

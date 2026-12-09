@@ -1770,6 +1770,8 @@ def finding_view(request: Request, project: dict, row: dict, selection: dict[str
         "reanalyze_model": reanalyze_model, "run_models": run_models, "analyze_model": analyze_model,
         "run_models_error": run_info.get("error") or "",
         "code_profile_remote": str((project_profile or {}).get("kind") or "ollama") != "ollama",
+        # этот компьютер: ключа нет – совет про адрес и загруженную модель, а не про ключ
+        "code_profile_local": str((project_profile or {}).get("trust") or "") == "local",
         # внешний провайдер: разбор, пересмотр и вопрос – платные запросы (ADR-0104); профиль вопроса – профиль ответа
         "code_profile_external": str((project_profile or {}).get("trust") or "") == "external",
         "code_profile_name": str((project_profile or {}).get("name") or ""),
@@ -2031,6 +2033,7 @@ def findings_page(request: Request, project_id: int, error: str = ""):
         "default_model": default_model(settings_of(request), models["models"], project, list_profile),
         "models_error": models.get("error") or "", "list_profile_name": str(list_profile.get("name") or ""),
         "list_profile_remote": str(list_profile.get("kind") or "ollama") != "ollama",
+        "list_profile_local": str(list_profile.get("trust") or "") == "local",
         "prev_url": f"?{query(filters, page=page - 1)}" if page > 1 else "",
         "next_url": f"?{query(filters, page=page + 1)}" if page < pages else "",
         "active_runs": db.active_runs(project_id), "review_stats": stats,

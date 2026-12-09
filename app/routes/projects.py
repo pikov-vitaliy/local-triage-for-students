@@ -823,20 +823,20 @@ def provider_number(raw: str) -> int | None:
     return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 9 else None
 
 
-CODE_PROFILE_REFUSED = i18n.N_("Этот профиль не разбирает код: разбор кода – Ollama на этом компьютере или сервер в "
-                               "сети организации; внешний провайдер – только проекту с отметкой «код не секретный».")
+CODE_PROFILE_REFUSED = i18n.N_("Этот профиль не разбирает код: разбор кода – Ollama или сервер API чат-завершений на этом "
+                               "компьютере или в сети организации; внешний провайдер – только проекту с отметкой «код не "
+                               "секретный».")
 
 
 NOT_FOR_CODE_YET = i18n.N_("для разбора кода недоступен")
 NOT_WITHOUT_MARK = i18n.N_("нужна отметка «код не секретный»")
 NOT_FOR_CODE_NOTE = i18n.N_("Внешнему провайдеру код уходит только проекту с отметкой «код не секретный» – она "
-                            "ставится ниже, после предпросмотра. Сервер удалённого API (чат-завершения или Messages) "
-                            "не в интернете код не разбирает.")
+                            "ставится ниже, после предпросмотра. Messages API в сети организации код не разбирает.")
 
 
 def code_profile_ok(profile: dict, project: dict | None = None) -> bool:
-    """Профиль годится для разбора кода этого проекта (executors.code_profile_fits): Ollama своего контура – всегда,
-    внешний профиль удалённого API – при отметке «код не секретный»."""
+    """Профиль годится для разбора кода этого проекта (executors.code_profile_fits): Ollama и сервер API
+    чат-завершений своего контура – всегда, внешний профиль удалённого API – при отметке «код не секретный»."""
     from app.executors import code_profile_fits
     return code_profile_fits(profile, project)
 
@@ -844,7 +844,7 @@ def code_profile_ok(profile: dict, project: dict | None = None) -> bool:
 def provider_options(db: Database, settings: Settings, project: dict) -> list[dict]:
     """Варианты профиля модели проекта: «как в настройках» (профиль по умолчанию) и включённые профили для разбора
     кода; выбранный, но выключенный профиль остаётся в списке с пометкой. Профиль, который для разбора кода в этой
-    версии не годится (внешний провайдер без отметки, удалённый API не в интернете), виден неактивным с причиной –
+    версии не годится (внешний провайдер без отметки, Messages API в сети организации), виден неактивным с причиной –
     молча скрытый, он выглядел пропавшим; выбрать его запрос в обход формы по-прежнему не
     может."""
     from app.db import DEFAULT_PROVIDER_ID
@@ -860,7 +860,7 @@ def provider_options(db: Database, settings: Settings, project: dict) -> list[di
             continue
         where = places.get(str(p["trust"]), str(p["trust"]))
         if not code_profile_ok(p, project):
-            # негодный профиль (внешний без отметки проекта, сервер удалённого API не в интернете, профиль, ставший
+            # негодный профиль (внешний без отметки проекта, Messages API в сети организации, профиль, ставший
             # негодным после смены протокола) – виден неактивным с причиной, выбранный раньше – выбранным
             why = (NOT_WITHOUT_MARK if str(p["trust"]) == "external" and str(p.get("kind")) in REMOTE_KINDS
                    else NOT_FOR_CODE_YET)

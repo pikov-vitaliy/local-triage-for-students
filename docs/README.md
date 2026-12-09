@@ -27,6 +27,7 @@ related: [../README.md, ARCHITECTURE.md]
 | [i18n-agent-brief.md](i18n-agent-brief.md) | Задание агенту перевода интерфейса (dev38) |
 | [i18n-glossary.md](i18n-glossary.md) | Словарь терминов перевода интерфейса (английский) |
 | [lan-model-server.md](lan-model-server.md) | Сервер модели в сети: Ollama на другом компьютере |
+| [local-chat-server.md](local-chat-server.md) | Сервер модели с API чат-завершений: этот компьютер и сеть организации |
 | [model-benchmark.md](model-benchmark.md) | Замер моделей: набор с известными ответами, прогон и сводка |
 | [model-errors-note.md](model-errors-note.md) | Ошибки модели на находках о секретах, перевод и общий текст дефекта: замер |
 | [model-traffic-log.md](model-traffic-log.md) | Журнал обмена приложения с моделью (data/model-traffic) |

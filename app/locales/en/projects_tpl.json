@@ -86,6 +86,7 @@
  "Где лежат база и папка кода, показывает {command}.": "To see where the database and the code folder are, run {command}.",
  "Модель предлагает вердикт по находке SAST, решение принимаете вы.": "The model suggests a verdict for a SAST finding; you make the decision.",
  "Ollama на своём компьютере – при видеокарте от 16 ГБ ({preset}).": "Ollama on your own computer – with a GPU of 16 GB or more ({preset}).",
+ "Сервер API чат-завершений на этом компьютере или в сети организации, например Strata, разбирает код так же ({preset}); за то, что сервер исполняет модель сам и не пересылает код дальше, отвечаете вы.": "A Chat Completions API server on this computer or in the organization network, for example Strata, triages code the same way ({preset}); you are responsible for the server running the model itself and not forwarding the code further.",
  "заготовка": "preset",
  "Иначе – DeepSeek со своим ключом ({preset}); поставьте лимит расхода ключа у провайдера.": "Otherwise – DeepSeek with your own key ({preset}); set a spending limit for the key at the provider.",
  "Заготовка DeepSeek сразу заполняет и раздел «Дополнительно» рекомендуемыми значениями; у профиля, созданного раньше, – кнопка «Подставить рекомендуемые значения DeepSeek».": "The DeepSeek preset also fills the \"Advanced\" section with recommended values; a profile created earlier has the \"Fill in recommended DeepSeek values\" button.",
@@ -508,5 +509,6 @@
  "дефект|дефекта|дефектов": "defect|defects",
  "объекта|объектов|объектов": "object|objects",
  "{n} {findings} без кодовой базы": "{n} {findings} without a codebase",
- ", – {n}": " ({n})"
+ ", – {n}": " ({n})",
+ "этот компьютер, приложение проверяет адрес сервера": "this computer, the application checks the server address"
 }

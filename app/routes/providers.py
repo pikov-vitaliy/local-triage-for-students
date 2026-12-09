@@ -26,13 +26,14 @@ from app import i18n, model_traffic
 from app.db import DEFAULT_PROVIDER_ID
 from app.executors import (CHAT_TIMEOUT_S, REMOTE_KINDS, ProbeBusy, apply_chat, chat_settings, generation,
                            new_client, probe_generation, same_model, server_of, service_client)
+from app import llm_net
 from app.llm_net import external_enabled
 from app.llm import LlmError, outcome_unknown
 from app.run_errors import shown_error
 from app.provider_keys import PendingKeys, key_headers, key_hint, load_key
 from app import profile_gate
 from app.providers import (CHAT_NUMBERS, DEFAULT_NOT_OFF, EFFORT_LABELS, KEY_DISABLED, KIND_LABELS,
-                           MESSAGES_RESPONSE_LABELS,
+                           MESSAGES_RESPONSE_LABELS, OWN_CHAT_TRUST_LABELS,
                            NUMBER_FIELDS, RESPONSE_LABELS, THINK_LABELS, THINKING_LABELS, TRUST_LABELS, WHERE,
                            ProfileInvalid, confirmed_of, form_of, local_hosts_hint, read_form, resolve_addresses,
                            save_profile)
@@ -86,6 +87,7 @@ def form_page(request: Request, profile: dict | None, values: dict, errors: dict
     context = {
         "profile": profile, "values": values, "errors": errors or {}, "check": check or {}, "notice": notice,
         "error": error, "fixed": pid == DEFAULT_PROVIDER_ID, "trust_labels": TRUST_LABELS,
+        "own_chat_trust_labels": OWN_CHAT_TRUST_LABELS,
         "think_labels": THINK_LABELS, "number_fields": NUMBER_FIELDS, "app_num_ctx": settings.num_ctx,
         "kind_labels": KIND_LABELS, "response_labels": RESPONSE_LABELS,
         "messages_response_labels": MESSAGES_RESPONSE_LABELS, "thinking_labels": THINKING_LABELS,
@@ -106,7 +108,8 @@ def profile_or_404(request: Request, pid: int) -> dict:
 
 @router.get("/settings/providers/new", response_class=HTMLResponse)
 def provider_new(request: Request):
-    """Новый профиль; ?preset=deepseek или ?preset=ollama-local – предзаполненная заготовка (ADR-0157)."""
+    """Новый профиль; ?preset=deepseek, ?preset=ollama-local или ?preset=chat-local – предзаполненная заготовка
+    (ADR-0157, ADR-0159)."""
     name = request.query_params.get("preset", "")
     values = preset_form(name)
     if values is None:
@@ -114,13 +117,23 @@ def provider_new(request: Request):
     notice = (i18n._("Заготовка DeepSeek: вставьте свой ключ API, нажмите «Проверить», затем «Сохранить». Без ключа "
                      "профиль ничего не отправляет. Данные обрабатываются провайдером в КНР; поставьте лимит расхода "
                      "ключа в кабинете провайдера.") if name == "deepseek" else
+              i18n._("Заготовка сервера API чат-завершений на этом компьютере (например, Strata, порт 47831): загрузите "
+                     "модель на сервере, нажмите «Проверить», затем «Сохранить». Если триаж работает в Docker, а сервер "
+                     "отвечает 403 bad-host, – запустите Strata с переменной STRATA_ALLOW_DOCKER_HOST=1 или задайте "
+                     "ключ в Serving и выберите «Сервер в сети организации» с этим ключом.") if name == "chat-local" else
               i18n._("Заготовка Ollama на этом компьютере: нажмите «Проверить» – если модели нет, выполните "
                      "ollama pull gpt-oss:20b и проверьте снова.") if name in PRESETS else "")
     if name == "ollama-local" and settings_of(request).stand != "npm":
         # Docker-установка: Ollama этого компьютера – по адресу из настроек (обычно host.docker.internal), а не
         # 127.0.0.1 контейнера приложения
         values = {**values, "base_url": settings_of(request).ollama_url}
-    return form_page(request, None, {**values, "preset": name, "examples_profile": "1"}, notice=notice)
+    if name == "chat-local" and llm_net.in_container():
+        # сервер на компьютере с Docker: из контейнера – через host.docker.internal; адрес Ollama из настроек для
+        # этого не годится (его значение по умолчанию – host.docker.internal и вне Docker)
+        values = {**values, "base_url": "http://host.docker.internal:47831/v1"}
+    # профиль для примеров у заготовки сервера API чат-завершений по умолчанию не назначается (решение владельца 09.12)
+    examples = "0" if name == "chat-local" else "1"
+    return form_page(request, None, {**values, "preset": name, "examples_profile": examples}, notice=notice)
 
 
 @router.get("/settings/providers/{pid}", response_class=HTMLResponse)
@@ -192,9 +205,15 @@ def run_check(request: Request, profile: dict | None, values: dict, key: str, us
         check["models_unavailable"] = bool(getattr(client, "models_unavailable", False))
         name_of = same_model(values["kind"])  # удалённые API – точное имя, Ollama – без регистра и «:latest»
         match = next((m["name"] for m in check["models"] if wanted and name_of(m["name"]) == name_of(wanted)), "")
+        if not wanted and check["models"]:
+            match = check["models"][0]["name"]  # имя не введено – выбирается первый пункт списка, как браузер выбрал бы сам
         check["selected"] = match  # пункт списка, который выбирается (у Ollama «m» – это «m:latest»)
         if wanted and not match:
             check["model_missing"] = wanted  # выбор оператора сохраняется, но в списке сервера его нет
+        # окно – той модели, что будет выбрана в списке (введённой или первой)
+        window = next((m.get("context_length") for m in check["models"] if match and m["name"] == match), None)
+        if values["kind"] in REMOTE_KINDS and window and not str(values.get("context_window") or "").strip():
+            values["context_window"] = str(window)  # окно модели из /models своего сервера – в пустое поле формы
     except LlmError as e:
         check["error"] = shown_error(str(e))  # текст LlmError – русский канонический, показ на языке интерфейса
         # сбой «Проверить» – и в журнал приложения (без ключа: тексты ошибок клиента ключа не содержат)

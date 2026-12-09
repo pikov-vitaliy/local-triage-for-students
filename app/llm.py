@@ -40,7 +40,7 @@ class GenerationGate:
     вопрос к модели, проба и выгрузка модели в медленном режиме одной группы не идут одновременно. holder – кто держит
     право: "triage", "ask", "check", "warmup"; label – группа словами (для отказа «занято»)."""
 
-    def __init__(self, label: str = i18n.N_("Ollama этого компьютера и сети организации"), host: str = "") -> None:
+    def __init__(self, label: str = i18n.N_("этот компьютер и сеть организации"), host: str = "") -> None:
         self._lock = threading.Lock()
         self.holder = ""
         self._label = label  # msgid: подпись переводится при каждом чтении (язык меняется на ходу)
@@ -188,6 +188,15 @@ class LlmError(Exception):
         self.sent = False
         # сколько секунд сервер просит подождать перед повтором (заголовок Retry-After ответа 429 или 503), None – не просил
         self.retry_after: float | None = None
+        # код ошибки из тела ответа своего сервера API чат-завершений (error.code, error.type или code верхнего уровня,
+        # ADR-0159); у внешнего провайдера, Messages API и OSV и без кода – ""
+        self.error_code = ""
+        # свой сервер API чат-завершений временно не принимает запросы или модели нет в его списке (ADR-0159): прогон
+        # встаёт на паузу, находка остаётся в очереди
+        self.server_unavailable = False
+        # окончательная ошибка своего сервера (ADR-0159): 404 на отправку, а свежий /models модель знает – находка
+        # получает ошибку сразу, без опроса «сервер жив» (его сбой оставил бы её в очереди)
+        self.final_error = False
 
 
 class ResolveError(LlmError):

@@ -45,6 +45,8 @@ related: []
 | провайдер моделей | model provider | |
 | модель по умолчанию | default model | |
 | внешний сервис / внешний провайдер | external provider | |
+| сервер API чат-завершений | Chat Completions API server | протокол профиля – Chat Completions API; «на этом компьютере или в сети организации» – on this computer or in the organization network |
+| сервер модели; сервер модели организации | model server; the organization's model server | «проверьте сервер модели» – check the model server |
 | код не секретный (отметка) | code is not secret | |
 | маскирование | masking | |
 | срочные | urgent | |

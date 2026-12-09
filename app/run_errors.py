@@ -25,7 +25,7 @@ ERROR_GROUPS = (
              "обрыв по длине – больший предел ответа в профиле модели или другая модель: повтор с теми же настройками "
              "чаще всего даёт тот же обрыв.")),
     ("unavailable", i18n.N_("модель недоступна"),
-     i18n.N_("Ollama не ответила или нужная модель не загружена. Проверьте Ollama и повторите.")),
+     i18n.N_("Сервер модели не ответил или нужная модель не загружена. Проверьте сервер модели и повторите.")),
     ("other", i18n.N_("прочие ошибки"),
      i18n.N_("Сбой при подготовке или сохранении данных. Технический текст – в подробностях.")),
     ("unknown", i18n.N_("результат неизвестен"),
@@ -54,7 +54,7 @@ FORMAT_MARKERS_EN = (
     "invalid json", "model stream", "invalid stream message", "invalid text in the stream", "extra data",
     "not a json object", "ended without confirmation",
 )
-# Ollama недоступна, связь прервалась или нужной модели нет на сервере.
+# Ollama или сервер модели недоступны, связь прервалась или нужной модели нет на сервере.
 UNAVAILABLE_MARKERS = (
     "Ollama не отвечает", "Связь с Ollama", "нет на сервере Ollama", "Модели «", "Модель недоступна",
     "Модель не ответила", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
@@ -64,6 +64,10 @@ UNAVAILABLE_MARKERS_EN = (
     "is not in ollama", "is not in the model list", "model is unavailable", "model unavailable",
     "model did not respond",
 )
+# Свой сервер API чат-завершений (ADR-0159): нет ответа за срок обращения, связь прервана – только у прогона на таком
+# сервере (own_server): те же тексты у внешнего провайдера остаются в прежней группе (ревью кода dev40, круг 2)
+OWN_UNAVAILABLE_MARKERS = ("Нет ответа от сервера модели", "Связь с сервером модели")
+OWN_UNAVAILABLE_MARKERS_EN = ("no answer from the model server",)
 # Технические ошибки подготовки и сохранения – короткая причина для основной строки (признак – на обоих языках).
 OTHER_REASONS = (
     (("Не удалось собрать контекст", "could not build the context"), i18n.N_("не удалось собрать срез кода")),
@@ -83,27 +87,29 @@ def _has(text: str, ru: Iterable[str], en: Iterable[str] = ()) -> bool:
     return any(marker in folded for marker in en)
 
 
-def error_group(text: str) -> str:
-    """Группа причины по техническому тексту ошибки run_items.error."""
+def error_group(text: str, own_server: bool = False) -> str:
+    """Группа причины по техническому тексту ошибки run_items.error. own_server – прогон на своём сервере API
+    чат-завершений (executors.own_chat_server снимка): его тайм-аут и обрыв связи – «модель недоступна»."""
     text = str(text or "")
     if _has(text, UNKNOWN_MARKERS, UNKNOWN_MARKERS_EN):
         return "unknown"
     if _has(text, FORMAT_MARKERS, FORMAT_MARKERS_EN):
         return "format"
-    if _has(text, UNAVAILABLE_MARKERS, UNAVAILABLE_MARKERS_EN):
+    if _has(text, UNAVAILABLE_MARKERS, UNAVAILABLE_MARKERS_EN) or (
+            own_server and _has(text, OWN_UNAVAILABLE_MARKERS, OWN_UNAVAILABLE_MARKERS_EN)):
         return "unavailable"
     return "other"
 
 
-def error_label(text: str) -> str:
+def error_label(text: str, own_server: bool = False) -> str:
     """Короткая метка ошибки для ленты вердиктов."""
-    return SHORT_LABELS[error_group(text)]
+    return SHORT_LABELS[error_group(text, own_server)]
 
 
-def error_reason(text: str) -> str:
+def error_reason(text: str, own_server: bool = False) -> str:
     """Короткая причина человеческими словами – для строки списка ошибок."""
     text = str(text or "")
-    group = error_group(text)
+    group = error_group(text, own_server)
     if group == "unknown":
         return i18n._("обращение ушло, ответ не получен – запрос мог быть оплачен")
     if group == "format":
@@ -119,6 +125,10 @@ def error_reason(text: str) -> str:
     if group == "unavailable":
         if _has(text, ("нет на сервере",), ("not on the ollama server", "is not in ollama")):
             return i18n._("модели нет в Ollama")
+        if own_server and _has(text, ("Нет ответа от сервера модели",), ("no answer from the model server",)):
+            return i18n._("сервер модели не ответил за срок обращения")
+        if own_server and _has(text, ("Связь с сервером модели",)):
+            return i18n._("связь с сервером модели прервалась")
         if _has(text, ("Связь с",), ("connection to",)):
             return i18n._("связь с Ollama прервалась")
         return i18n._("модель недоступна")
@@ -201,8 +211,9 @@ def stored_texts() -> tuple[str, ...]:
                                                  "UNKNOWN_BEFORE_RESUME", "QUESTION_UNKNOWN",
                                                  "QUESTION_UNKNOWN_RESTART")]
     extra.append(getattr(model_traffic, "KEY_IN_ANSWER", ""))
-    from app import llm_ollama, logsafe
+    from app import llm_chat, llm_ollama, logsafe
     extra.extend(llm_ollama.SHOWN_TEXTS)
+    extra.extend(llm_chat.SHOWN_TEXTS)
     extra.extend((logsafe.FAILURE_TEXT, "Не удалось собрать контекст", "Не удалось сохранить срез",
                   "Не удалось собрать промпт", "Ответ модели не разобран", "Не удалось сохранить вердикт"))  # частые ошибки соединения с Ollama: «Проверить», профили, прогоны
     # заметки среза входят в «Нет кода для разбора: …»
@@ -216,8 +227,8 @@ def shown_error(text: Any) -> str:
     return known_text(text, stored_texts())
 
 
-def group_run_errors(items: Iterable[Mapping[str, Any]], project_id: int) -> dict[str, Any]:
-    """Ошибки прогона -> блок для страницы: {total, retryable, groups}.
+def group_run_errors(items: Iterable[Mapping[str, Any]], project_id: int, own_server: bool = False) -> dict[str, Any]:
+    """Ошибки прогона -> блок для страницы: {total, retryable, groups}. own_server – как у error_group.
 
     groups – все три группы по порядку; у каждой count и rows. В строке: hub_id, url карточки, правило,
     короткая причина, полный технический текст и признак retryable (находка SAST есть в текущей выгрузке).
@@ -229,7 +240,7 @@ def group_run_errors(items: Iterable[Mapping[str, Any]], project_id: int) -> dic
     for row in items:
         total += 1
         text = str(row.get("error") or "")
-        group = by_key[error_group(text)]
+        group = by_key[error_group(text, own_server)]
         finding_id = row.get("finding_id")
         can_retry = bool(row.get("retryable"))
         later = row.get("resolved_run")
@@ -240,7 +251,7 @@ def group_run_errors(items: Iterable[Mapping[str, Any]], project_id: int) -> dic
             retryable += 1
         elif later:  # уже разобрана более поздним прогоном – в повтор не идёт
             resolved += 1
-        reason = error_reason(text)
+        reason = error_reason(text, own_server)
         group["rows"].append({
             "hub_id": str(row.get("hub_id") or ""),
             "url": f"/projects/{project_id}/findings/{finding_id}" if finding_id else "",

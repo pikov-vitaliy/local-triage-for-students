@@ -63,6 +63,9 @@ class Server(NamedTuple):
 
 KINDS = ("ollama", "chat_completions", "messages")  # протоколы, клиенты которых есть в этой версии
 REMOTE_KINDS = ("chat_completions", "messages")  # удалённые API: параметры клиента – из профиля (chat_settings)
+# классы доверия, в которых сервер API чат-завершений разбирает код наравне с Ollama (ADR-0159): за то, что сервер
+# исполняет модель сам, отвечает оператор
+CHAT_CODE_TRUSTS = ("local", "lan")
 # формат ответа chat_json по протоколу: первое значение – по умолчанию (ADR-0106 п. 5)
 RESPONSE_MODES = {"chat_completions": ("json_object", "json_schema", "none"), "messages": ("tool", "tool_strict", "none")}
 CHAT_DEFAULTS = {"response_mode": "json_object", "thinking": "", "effort": "", "max_output": 8192,
@@ -275,12 +278,21 @@ def applied_think(rule: str, model: str, info: Mapping[str, Any] | None) -> str 
 
 
 def code_profile_fits(profile: Mapping[str, Any], project: Mapping[str, Any] | None) -> bool:
-    """Годится ли профиль для разбора кода этого проекта: Ollama своего контура (local, lan) – всегда; внешний профиль
-    удалённого API (чат-завершения или Messages) – только при отметке проекта «код не секретный»; остальное – нет."""
+    """Годится ли профиль для разбора кода этого проекта: Ollama и сервер API чат-завершений своего контура (local,
+    lan, ADR-0159) – всегда; внешний профиль удалённого API (чат-завершения или Messages) – только при отметке проекта
+    «код не секретный»; остальное (Messages API в сети организации, Ollama в интернете) – нет."""
     trust, kind = str(profile.get("trust") or ""), str(profile.get("kind") or "ollama")
     if kind == "ollama" and trust in ("local", "lan"):
         return True
+    if kind == "chat_completions" and trust in CHAT_CODE_TRUSTS:
+        return True
     return kind in REMOTE_KINDS and trust == "external" and bool((project or {}).get("external_allowed"))
+
+
+def own_chat_server(executor: Mapping[str, Any] | None) -> bool:
+    """Сервер API чат-завершений своего контура (local, lan) – по профилю или снимку исполнителя (ADR-0159)."""
+    executor = executor or {}
+    return str(executor.get("kind") or "") == "chat_completions" and str(executor.get("trust") or "") in CHAT_CODE_TRUSTS
 
 
 def choose_profile(db: Any, settings: Any, project: Mapping[str, Any] | None = None,
@@ -300,8 +312,8 @@ def choose_profile(db: Any, settings: Any, project: Mapping[str, Any] | None = N
     if not profile.get("enabled"):
         raise ProfileError(i18n._("Профиль провайдера модели «{name}» выключен: включите его на странице "
                                   "«Настройки» или выберите для проекта другой профиль.", name=profile.get('name')))
-    # разбор кода: Ollama – этот компьютер или сеть организации; внешний провайдер по удалённому API – только
-    # проекту с действующей отметкой «код не секретный» (ADR-0104 п. 3, К9)
+    # разбор кода: Ollama и сервер API чат-завершений – этот компьютер или сеть организации (ADR-0159); внешний
+    # провайдер по удалённому API – только проекту с действующей отметкой «код не секретный» (ADR-0104 п. 3, К9)
     if not code_profile_fits(profile, project):
         if str(profile.get("trust")) == "external" and str(profile.get("kind")) in REMOTE_KINDS:
             raise ProfileError(i18n._("Профиль провайдера модели «{name}» – внешний: код уходит ему только "

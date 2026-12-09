@@ -22,10 +22,6 @@
  "Ход разбора": "Triage progress",
  "Скрыть": "Hide",
  "Ход получения": "Research progress",
- "Код находок уходит только к модели профиля проекта: в Ollama на этой машине, на подтверждённые адреса сервера в сети организации или – только у проектов с отметкой «код не секретный» – внешнему провайдеру через интернет.": "Finding code goes only to the model of the project's profile: to Ollama on this machine, to confirmed server addresses on the organisation's network or - only for projects marked \"code is not secret\" - to an external provider over the internet.",
- "Код находок уходит только к модели профиля проекта: в Ollama на этой машине или – только у проектов с отметкой «код не секретный» – внешнему провайдеру через интернет.": "Finding code goes only to the model of the project's profile: to Ollama on this machine or - only for projects marked \"code is not secret\" - to an external provider over the internet.",
- "Код находок уходит только к модели профиля: в Ollama на этой машине или на подтверждённые адреса сервера в сети организации; внешних запросов интерфейс не делает.": "Finding code goes only to the profile's model: to Ollama on this machine or to confirmed server addresses on the organisation's network; the interface makes no external requests.",
- "Код находок не покидает компьютер: модель работает в Ollama на этой машине, внешних запросов интерфейс не делает.": "Finding code does not leave this computer: the model runs in Ollama on this machine, and the interface makes no external requests.",
  "Что открыто в браузере: версия приложения и коммит, из которого собран образ": "What is open in the browser: the app version and the commit the image was built from",
  "Версия {version}": "Version {version}",
  "коммит": "commit",
@@ -195,5 +191,12 @@
  "Ошибка": "Error",
  "Карточка находки SCA": "SCA finding card",
  "не применяется": "not applicable",
- "№{id}": "#{id}"
+ "№{id}": "#{id}",
+ "в Ollama на этой машине": "to Ollama on this machine",
+ "в Ollama на этой машине, на сервер модели по адресу этой машины": "to Ollama on this machine, to a model server at an address of this machine",
+ "Код находок уходит только к модели профиля проекта: {here}, на подтверждённые адреса сервера в сети организации или – только у проектов с отметкой «код не секретный» – внешнему провайдеру через интернет.": "Finding code goes only to the model of the project's profile: {here}, to confirmed server addresses on the organisation's network or - only for projects marked \"code is not secret\" - to an external provider over the internet.",
+ "Код находок уходит только к модели профиля проекта: {here} или – только у проектов с отметкой «код не секретный» – внешнему провайдеру через интернет.": "Finding code goes only to the model of the project's profile: {here} or - only for projects marked \"code is not secret\" - to an external provider over the internet.",
+ "Код находок уходит только к модели профиля: {here} или на подтверждённые адреса сервера в сети организации; внешних запросов интерфейс не делает.": "Finding code goes only to the profile's model: {here} or to confirmed server addresses on the organisation's network; the interface makes no external requests.",
+ "Код находок уходит только к модели профиля: в Ollama на этой машине или на сервер модели по адресу этой машины – приложение проверяет адрес сервера; внешних запросов интерфейс не делает.": "Finding code goes only to the profile's model: to Ollama on this machine or to a model server at an address of this machine - the application checks the server address; the interface makes no external requests.",
+ "Код находок не покидает компьютер: модель работает в Ollama на этой машине, внешних запросов интерфейс не делает.": "Finding code does not leave this computer: the model runs in Ollama on this machine, and the interface makes no external requests."
 }

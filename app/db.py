@@ -5265,6 +5265,13 @@ class Database:
             return c.execute("UPDATE run_items SET sending_at = ? WHERE id = ? AND run_id = ? AND state = 'pending'",
                              (ts, int(item_id), int(run_id))).rowcount == 1
 
+    def mark_item_partial(self, run_id: int, item_id: int) -> bool:
+        """Находка остаётся в очереди, а замеры её уже неполные (свой сервер отклонил отправку без расхода в ответе,
+        ADR-0159): отметка stats_partial ждёт окончательной записи (finish_item её не снимает)."""
+        with self._tx() as c:
+            return c.execute("UPDATE run_items SET stats_partial = 1 WHERE id = ? AND run_id = ? AND state = 'pending'",
+                             (int(item_id), int(run_id))).rowcount == 1
+
     def pending_hub_ids(self, run_id: int) -> list[str]:
         """ID находок, которые прогон ещё не разобрал, по порядку."""
         return [row["hub_id"] for row in self._all("SELECT hub_id FROM run_items WHERE run_id = ? AND state = 'pending'"
@@ -5285,7 +5292,8 @@ class Database:
         приходится на ответ модели без загрузки модели в память (для оценки оставшегося времени; не задано –
         seconds). output_tokens и eval_seconds входят в среднюю скорость прогона и у неудачного ответа: модель
         их всё равно сгенерировала. stats_partial – замеры неполные (ответ прерван сбоем связи: что успела
-        сгенерировать прерванная попытка, неизвестно); прогон считает такие находки (runs.partial_stats).
+        сгенерировать прерванная попытка, неизвестно); прогон считает такие находки (runs.partial_stats). Отметка,
+        поставленная находке до паузы (mark_item_partial), сохраняется и учитывается так же.
         eta_sample=False – ответ не входит в выборку оценки времени: он медленный или первый после загрузки
         модели (app/triage.py)."""
         if model_seconds is None:
@@ -5294,14 +5302,15 @@ class Database:
             raise ValueError(f"неверное состояние находки прогона: {state}")
         ts = now_iso()
         with self._tx() as c:
-            changed = c.execute(
+            row = c.execute(
                 "UPDATE run_items SET state = ?, case_hash = ?, verdict_id = ?, error = ?, seconds = ?,"
-                " eval_tps = ?, finished_at = ?, stats_partial = ?, sending_at = NULL"
-                " WHERE id = ? AND run_id = ? AND state = 'pending'",
+                " eval_tps = ?, finished_at = ?, stats_partial = CASE WHEN ? = 1 THEN 1 ELSE stats_partial END,"
+                " sending_at = NULL WHERE id = ? AND run_id = ? AND state = 'pending' RETURNING stats_partial",
                 (state, case_hash, verdict_id, error, seconds, eval_tps, ts, 1 if stats_partial else 0, item_id,
-                 run_id)).rowcount
-            if not changed:
+                 run_id)).fetchone()
+            if row is None:
                 return
+            stats_partial = bool(row["stats_partial"])  # с отметкой, поставленной до паузы
             c.execute("""
                 UPDATE runs SET done = done + 1,
                                 failed = failed + ?, cached = cached + ?, skipped = skipped + ?,

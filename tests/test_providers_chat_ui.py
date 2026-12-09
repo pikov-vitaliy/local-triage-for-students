@@ -117,7 +117,7 @@ def test_local_chat_server_check_probe_and_search(web):  # noqa: F811
 
 
 def test_project_cannot_pick_a_non_code_profile(web, monkeypatch):  # noqa: F811
-    """До отметки «код не секретный» внешний профиль (и любой не-Ollama) для разбора кода не выбирается – ни в списке
+    """До отметки «код не секретный» внешний профиль без отметки для разбора кода не выбирается – ни в списке
     (виден неактивным с причиной), ни запросом в обход формы (К9 плана 0.9.13)."""
     from test_web import prepared
     monkeypatch.setenv("LLM_EXTERNAL", "1")

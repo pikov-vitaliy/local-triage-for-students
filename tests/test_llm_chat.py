@@ -159,8 +159,11 @@ def test_retry_after_is_capped(fake):
     assert waits == [60.0]
 
 
+# 400 своего сервера (класс local, ADR-0159) – с советом про имя модели, окно и формат; прежний текст 400 внешнего
+# провайдера («неверный формат») – tests/test_external_wire_bytes.py::test_external_error_texts_are_unchanged
 @pytest.mark.parametrize("status, text", [(402, "пополните баланс"), (401, "ключ API не принят"),
-                                          (422, "параметры запроса не приняты"), (400, "неверный формат")])
+                                          (422, "параметры запроса не приняты"),
+                                          (400, "проверьте имя модели, окно контекста и формат ответа")])
 def test_client_errors_are_not_retried(fake, status, text):
     fake.answers += [("http", status, {"error": {"message": "nope"}}), GOOD]
     with pytest.raises(LlmError, match=text) as info:
@@ -409,3 +412,227 @@ def test_broken_answer_keeps_usage_and_is_known(fake):
     with pytest.raises(LlmError) as info:
         ask(client_of(fake))
     assert info.value.reason == "bad_response" and outcome_unknown(info.value) is False
+
+
+# ============================================================================ свой сервер: local и lan (ADR-0159)
+
+def models_paths(fake: FakeChatApi) -> list[str]:
+    return [p.rsplit("/", 1)[-1] for p in fake.paths()]
+
+
+def test_own_server_checks_the_model_with_a_fresh_list_before_each_send(fake):
+    """Свежий GET /models перед каждой отправкой – и перед повтором после 503; память списка (version, list_models)
+    для проверки не используется."""
+    fake.answers += [GOOD, ("http", 503, {"error": {"message": "busy"}}), GOOD]
+    client = client_of(fake)
+    client.list_models()
+    ask(client)
+    ask(client)
+    assert models_paths(fake) == ["models", "models", "completions", "models", "completions", "models", "completions"]
+
+
+def test_own_server_model_missing_before_send_is_server_unavailable(fake):
+    fake.models = ["other-model"]
+    with pytest.raises(LlmError) as info:
+        ask(client_of(fake))
+    assert str(info.value) == "Модели «test-model» нет в списке моделей сервера: загрузите её на сервере модели."
+    assert info.value.server_unavailable and info.value.reason is None and fake.chats() == []
+
+
+def test_own_server_dropped_model_check_is_server_unavailable_unless_the_profile_is_off(fake):
+    """Обрыв самого GET /models перед отправкой – server_unavailable (пауза прогона), POST нет; если профиль к этому
+    моменту выключили – SendNotAllowed: своя причина важнее «сервер не отвечает»."""
+    fake.models_answers += [("drop",)]
+    with pytest.raises(LlmError) as info:
+        ask(client_of(fake))
+    assert info.value.server_unavailable and not isinstance(info.value, SendNotAllowed) and fake.chats() == []
+    fake.models_answers += [("drop",)]
+    client = client_of(fake)
+    calls = []
+
+    def before_send():
+        calls.append(1)
+        if len(calls) == 2:  # первый вызов – перед проверкой модели, второй – после её сбоя
+            raise SendNotAllowed("профиль выключен")
+    client.before_send = before_send
+    with pytest.raises(SendNotAllowed):
+        ask(client)
+    assert fake.chats() == [] and len(calls) == 2
+
+
+def test_own_server_model_gone_before_the_transport_retry(fake):
+    def busy_and_unloaded(body):
+        fake.models = []
+        return ("http", 503, {"error": {"message": "engine restarting"}})
+    fake.answers += [busy_and_unloaded, GOOD]
+    with pytest.raises(LlmError) as info:
+        ask(client_of(fake))
+    assert info.value.server_unavailable and "нет в списке моделей сервера" in str(info.value)
+    assert models_paths(fake) == ["models", "completions", "models"], "второго POST нет"
+
+
+def test_own_server_texts_without_provider_account(fake):
+    fake.answers += [("http", 400, {"error": {"message": "context too long"}}),
+                     ("http", 403, {"error": {"message": "forbidden"}}),
+                     ("http", 403, {"error": "Host not allowed", "code": "bad-host"}),
+                     ("http", 503, {"error": {"message": "paused"}}), ("http", 503, {"error": {"message": "paused"}}),
+                     ("http", 502, {"error": {"message": "fetch failed", "type": "server_error"}})]
+    errors = []
+    for _ in range(5):
+        with pytest.raises(LlmError) as info:
+            ask(client_of(fake))
+        errors.append(info.value)
+    base = fake.url
+    assert str(errors[0]) == (f"Сервер модели ({base}) ответил HTTP 400 на /chat/completions: запрос не принят – "
+                              "проверьте имя модели, окно контекста и формат ответа в профиле. Ответ сервера: "
+                              "context too long")
+    assert str(errors[1]) == (f"Сервер модели ({base}) ответил HTTP 403 на /chat/completions: доступ запрещён – сервер "
+                              "не принял запрос: проверьте ключ профиля и настройки доступа на сервере модели. Ответ "
+                              "сервера: forbidden")
+    assert str(errors[2]).startswith("Сервер модели отклонил имя узла из адреса профиля (403 bad-host).")
+    assert "STRATA_ALLOW_DOCKER_HOST=1" in str(errors[2]) and errors[2].error_code == "bad-host"
+    assert "временно не принимает запросы" in str(errors[3]) and errors[3].server_unavailable
+    assert "шлюз сервера модели не получил ответа от движка" in str(errors[4]) and not errors[4].server_unavailable
+    for error in errors:
+        assert "личном кабинете" not in str(error) and "провайдера" not in str(error)
+    assert not any(e.server_unavailable for e in errors[:3])
+
+
+def test_own_server_structured_output_failure_falls_back_to_no_format(fake):
+    """502 structured_output_failed: ответа модели в нём нет – один повтор без response_format с исходными сообщениями
+    в том же бюджете; второй такой ответ – известный исход с советом «без формата»."""
+    failed = ("http", 502, {"error": {"type": "structured_output_failed", "message": "bad json"}})
+    fake.answers += [failed, GOOD]
+    obj, stats = ask(client_of(fake, response_mode="json_object"))
+    assert obj == GOOD and stats.attempts == 2
+    first, second = fake.chats()
+    assert first["response_format"] == {"type": "json_object"} and "response_format" not in second
+    assert second["messages"] == MESSAGES
+    fake.answers += [failed, failed]
+    with pytest.raises(LlmError) as info:
+        ask(client_of(fake, response_mode="json_schema"))
+    assert info.value.reason == "bad_format" and "«без формата»" in str(info.value) and len(fake.chats()) == 4
+    fake.answers.append(failed)
+    with pytest.raises(LlmError, match="structured_output_failed"):
+        ask(client_of(fake, response_mode="none"))
+    assert len(fake.chats()) == 5, "без формата повторять нечего"
+
+
+def test_own_server_unmetered_send_after_the_format_fallback(fake):
+    """Отправка, которую сервер отклонил своей проверкой формата, сгенерирована без расхода в ответе: успешный повтор
+    несёт unmetered_sends, ошибка после отката – stats_partial (замеры неполные, app/triage.py)."""
+    failed = ("http", 502, {"error": {"type": "structured_output_failed", "message": "bad json"}})
+    fake.answers += [failed, GOOD]
+    _obj, stats = ask(client_of(fake, response_mode="json_object"))
+    assert stats.unmetered_sends == 1 and stats.attempts == 2 and stats.output_tokens == 40
+    fake.answers += [failed, failed]
+    with pytest.raises(LlmError) as info:
+        ask(client_of(fake, response_mode="json_object"))
+    assert info.value.reason == "bad_format" and info.value.stats_partial is True
+    assert info.value.stats.unmetered_sends == 2
+    fake.answers.append(GOOD)
+    _obj, stats = ask(client_of(fake, response_mode="json_object"))
+    assert stats.unmetered_sends == 0, "без отката расход известен"
+
+
+@pytest.mark.parametrize("mode", ["none", "json_object"])
+def test_own_server_structured_code_on_the_model_check_is_not_a_format_failure(fake, mode):
+    """502 structured_output_failed на GET /models перед отправкой – сбой проверки модели (server_unavailable, пауза
+    прогона), а не ответ модели: ни совета «без формата», ни повтора без формата, POST нет."""
+    fake.models_answers.append(("http", 502, {"error": {"type": "structured_output_failed", "message": "bad"}}))
+    fake.answers.append(GOOD)
+    with pytest.raises(LlmError) as info:
+        ask(client_of(fake, response_mode=mode))
+    assert info.value.server_unavailable and info.value.reason is None
+    assert "«без формата»" not in str(info.value) and "/models" in str(info.value)
+    assert fake.chats() == [] and models_paths(fake) == ["models"]
+
+
+def test_own_server_404_with_the_model_gone_is_server_unavailable(fake):
+    """POST ответил 404, а модели уже нет в свежем /models (выгрузили между проверкой и отправкой) – server_unavailable
+    с текстом «модели нет»; модель в списке есть – 404 остаётся ошибкой обращения."""
+    def unloaded(body):
+        fake.models = []
+        return ("http", 404, {"error": {"message": "The model `test-model` does not exist."}})
+    fake.answers.append(unloaded)
+    with pytest.raises(LlmError) as info:
+        ask(client_of(fake))
+    assert info.value.server_unavailable and "нет в списке моделей сервера" in str(info.value)
+    assert models_paths(fake) == ["models", "completions", "models"]
+    fake.models = ["test-model"]
+    fake.answers.append(("http", 404, {"error": {"message": "not found"}}))
+    with pytest.raises(LlmError) as info:
+        ask(client_of(fake))
+    assert info.value.status == 404 and not info.value.server_unavailable and "HTTP 404" in str(info.value)
+    assert info.value.final_error, "модель в списке – окончательная ошибка без опроса «сервер жив» (круг 2)"
+    assert models_paths(fake)[3:] == ["models", "completions", "models"]
+
+
+def test_own_server_slow_model_list_does_not_suggest_the_request_timeout(fake, monkeypatch):
+    """GET /models ждёт INFO_TIMEOUT_S (перед отправкой – и не дольше остатка срока профиля), а не весь срок профиля:
+    при медленном списке совета увеличить «Срок одного обращения» нет, подсказка называет оба предела (ревью кода,
+    круг 2); сбой проверки – server_unavailable, POST нет."""
+    import threading
+    from app import llm_chat
+    monkeypatch.setattr(llm_chat, "INFO_TIMEOUT_S", 0.5)
+    release = threading.Event()
+
+    def slow(_body):
+        release.wait(10)
+        return None
+    fake.models_answers.append(slow)
+    try:
+        with pytest.raises(LlmError) as info:
+            ask(client_of(fake, timeout=290))
+    finally:
+        release.set()
+    assert str(info.value) == (f"Нет ответа от сервера модели ({fake.url}) за 1 с на запрос списка моделей /models: "
+                               "сервер перегружен или не отвечает. Этот запрос ждёт до 1 с, а перед отправкой запроса "
+                               "модели – и не дольше остатка «Срока одного обращения»: перед повторной отправкой "
+                               "остаток бывает меньше 1 с.")
+    assert info.value.server_unavailable and fake.chats() == []
+    from app import i18n, run_errors
+    with i18n.use("en"):
+        shown = run_errors.shown_error(str(info.value))
+    import re
+    assert "waits up to 1 s" in shown and not re.search("[А-Яа-яЁё]", shown), shown
+
+
+def test_own_server_emits_phase_events_and_window_from_models(fake):
+    events = []
+    fake.answers += [("http", 503, "busy"), GOOD]
+    fake.context_length = 65536
+    client = client_of(fake)
+    ask(client, progress=events.append)
+    assert events == [{"event": "request_started", "attempt": 1}, {"event": "request_started", "attempt": 2},
+                      {"event": "response_done"}]
+    assert {m["context_length"] for m in client.list_models()} == {65536}
+    fake.context_length = True
+    client._models_memo = None
+    assert {m["context_length"] for m in client.list_models()} == {None}, "не число – окно неизвестно"
+
+
+def test_own_server_failure_forgets_the_models_list(fake):
+    """После сбоя обращения опрос «сервер жив» идёт на сервер, а не к списку в памяти клиента (5 с)."""
+    client = client_of(fake)
+    client.version()
+    fake.answers.append(("drop",))
+    with pytest.raises(LlmError):
+        ask(client)
+    before = len(models_paths(fake))
+    client.version()
+    assert len(models_paths(fake)) == before + 1
+
+
+def test_own_server_timeout_suggests_the_queue(fake):
+    import threading
+    release = threading.Event()
+    fake.answers.append(("hold", release, GOOD))
+    try:
+        with pytest.raises(LlmError) as info:
+            ask(client_of(fake, timeout=1))
+    finally:
+        release.set()
+    assert str(info.value) == (f"Нет ответа от сервера модели ({fake.url}) за 1 с на /chat/completions. Сервер мог "
+                               "держать запрос в очереди за другими приложениями. Увеличьте «Срок одного обращения» или "
+                               "освободите сервер.")

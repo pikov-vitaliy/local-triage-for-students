@@ -50,7 +50,7 @@ def test_external_call_does_not_wait_for_the_local_gpu(monkeypatch):
         with pytest.raises(LlmError, match="LLM_EXTERNAL"):
             probe_generation(external, "flash-model")
         local = OllamaClient("http://127.0.0.1:11434")
-        with pytest.raises(ProbeBusy, match="Ollama этого компьютера и сети организации"):
+        with pytest.raises(ProbeBusy, match="этот компьютер и сеть организации"):
             probe_generation(local, "m")
         assert ask.run_busy() and not ask.run_busy({"trust": "external", "base_url": "https://api.example.com"})
     finally:

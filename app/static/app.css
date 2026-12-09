@@ -2723,8 +2723,12 @@ body[data-page="finding"] .action-bar .bar-status { order: 3; }
 .provider-advanced > summary { cursor: pointer; list-style-position: outside; }
 .provider-advanced > summary h2 { display: inline; margin: 0; }
 .provider-advanced[open] > summary { margin-bottom: var(--s-3); }
-/* умолчание для разбора кода – только у Ollama; у удалённых API вместо галочки – пояснение */
-.provider-form:has(input[name="kind"][value="ollama"]:checked) .provider-chat-only { display: none; }
+/* пояснение под галочкой умолчания для разбора кода – только у внешнего провайдера: код ему уходит только проектам с
+   отметкой «код не секретный» */
+.provider-form:not(:has(input[name="trust"][value="external"]:checked)) .provider-external-only { display: none; }
+/* подсказка об ответственности оператора – только у сервера API чат-завершений своего контура (ADR-0159) */
+.provider-form:not(:has(input[name="kind"][value="chat_completions"]:checked)) .provider-own-chat,
+.provider-form:has(input[name="trust"][value="external"]:checked) .provider-own-chat { display: none; }
 .provider-form:has(input[name="kind"][value="ollama"]:checked) .provider-chat,
 .provider-form:has(input[name="kind"][value="chat_completions"]:checked) .provider-ollama,
 .provider-form:has(input[name="kind"][value="messages"]:checked) .provider-ollama { display: none; }

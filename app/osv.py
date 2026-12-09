@@ -243,6 +243,7 @@ def make_client(url: str) -> Any:
     client.provider = {"name": "OSV", "trust": client.trust}
     client.strict_body = True  # пустое тело ответа – сбой (status error), а не «OSV уязвимостей не знает»
     client.affiliation_mask = False  # OSV – не модель: имена пакетов уходят как есть (ADR-0118)
+    client.own_server_checks = False  # не сервер модели: ветки своего сервера (ADR-0159) не нужны
     return client
 
 

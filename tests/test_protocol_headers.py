@@ -56,8 +56,9 @@ def test_protocol_headers_go_to_the_wire_and_stay_in_the_journal(fake: FakeChatA
     model_traffic.set_recorder(recorder)
     try:
         with model_traffic.context(purpose="probe"):
-            client.chat_json("m", [{"role": "user", "content": "x"}], {"verdict": "в", "why": "п"}, ["verdict", "why"],
-                             {"verdict": ["true_positive", "false_positive", "uncertain"]})
+            # модель из списка поддельного сервера: класс local перед отправкой сверяет её с /models (ADR-0159)
+            client.chat_json("test-model", [{"role": "user", "content": "x"}], {"verdict": "в", "why": "п"},
+                             ["verdict", "why"], {"verdict": ["true_positive", "false_positive", "uncertain"]})
     finally:
         model_traffic.set_recorder(None)
     sent = {k.lower(): v for k, v in fake.headers[-1].items()}

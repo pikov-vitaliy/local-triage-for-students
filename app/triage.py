@@ -37,12 +37,13 @@ from app.db import (ACTIVE_RUN_STATES, FINAL_RUN_STATES, UNKNOWN_RESULT_NOTE, Da
                     EmptyQueue, ProfileChanged)
 from app.hub_import import group_key, group_key2, is_urgent, near_columns2
 from app.executors import (DROP_PAUSE_NOTE, DROP_SHARE_PAUSE, DROP_STREAK_PAUSE, REMOTE_KINDS, ProfileError,
-                           SendNotAllowed, applied_think, choose_profile, client_for, drop_retry_allowed,
-                           execution_values, fit_options, fit_thinking, host_metrics_of, json_overhead, planned_think,
-                           prompt_size, provider_key, same_model, send_guard, snapshot_mismatch, snapshot_options, thinking_limit,
-                           unload_allowed_of)
+                           SendNotAllowed, applied_think, chat_settings, choose_profile, client_for, drop_retry_allowed,
+                           execution_values, fit_options, fit_thinking, host_metrics_of, json_overhead, own_chat_server,
+                           planned_think, prompt_size, provider_key, same_model, send_guard, snapshot_mismatch,
+                           snapshot_options, thinking_limit, unload_allowed_of)
 from app.llm import (DEFAULT_OPTIONS, LlmError, PromptOverflowError, estimate_tokens, gate_for,
                      model_answered, norm_model_name, outcome_unknown, prompt_budget, prompt_fits, prompt_tokens)
+from app.llm_chat import OWN_MODEL_MISSING
 from app.llm_ollama import OllamaClient
 from app.lockfile import LockUnsure
 from app.storage import CommitUnknown
@@ -71,6 +72,9 @@ CHANGED_NOTE = i18n.N_("Находка или папка с клоном изм�
 CODE_CHANGED_NOTE = i18n.N_("Код в клоне изменился, пока отвечала модель: ответ относится к прежнему коду и к находке "
                      "не привязан. Запустите разбор этой находки заново.")
 PARTIAL_NOTE = i18n.N_(" Замеры скорости по этой находке неполные: ответа модели целиком нет.")
+# ошибка с этой пометкой целиком («{ошибка}» + PARTIAL_NOTE) – шаблон для показа на языке интерфейса: узнаются и
+# ошибка (например, «нет ответа за N» своего сервера), и пометка (run_errors.shown_error)
+PARTIAL_TEXT = i18n.N_("{error} Замеры скорости по этой находке неполные: ответа модели целиком нет.")
 # Занятая база или нечитаемый замок папки данных при записи результата находки (Э2): это не ошибка находки –
 # запись повторяется, затем прогон встаёт на паузу, а находка остаётся в очереди
 # Неизвестный исход COMMIT в прогоне – как занятая база: повтор и пауза, находка не считается ошибкой. Все записи под retry_busy
@@ -95,6 +99,13 @@ DISABLED_PROFILE_NOTE = i18n.N_("Прогон на паузе. Включите 
                          "неразобранные находки пойдут новым прогоном на действующем профиле проекта.")
 PAUSE_OLLAMA_NOTE = i18n.N_("Прогон на паузе: проверьте Ollama и нажмите «Продолжить».")
 PAUSE_PROVIDER_NOTE = i18n.N_("Прогон на паузе: устраните причину у провайдера и нажмите «Продолжить».")
+# сервер API чат-завершений своего контура (ADR-0159): не отвечает, временно не принимает запросы или модель выгружена
+PAUSE_SERVER_NOTE = i18n.N_("Прогон на паузе: проверьте сервер модели – запущен ли он, загружена ли модель, доступен ли "
+                            "адрес профиля – и нажмите «Продолжить».")
+# текст паузы своего сервера целиком («{ошибка} {PAUSE_SERVER_NOTE}») – шаблон для показа на языке интерфейса:
+# узнаются и ошибка сервера, и подсказка (run_errors.shown_error)
+PAUSE_SERVER_TEXT = i18n.N_("{error} Прогон на паузе: проверьте сервер модели – запущен ли он, загружена ли модель, "
+                            "доступен ли адрес профиля – и нажмите «Продолжить».")
 PAYMENT_NOTE = i18n.N_("Провайдер ответил 402: нужна оплата (пополните баланс в личном кабинете провайдера).")
 
 APP_STOPPED_NOTE = i18n.N_("Приложение остановлено, прогон на паузе.")
@@ -115,8 +126,10 @@ REMOTE_WHERE = i18n.Labels({"external": "у внешнего провайдер�
 
 
 def pause_note(execution: Mapping[str, Any] | None) -> str:
-    """Подсказка паузы по классу исполнителя: Ollama своего контура или внешний провайдер."""
-    return PAUSE_PROVIDER_NOTE if str((execution or {}).get("trust") or "") == "external" else PAUSE_OLLAMA_NOTE
+    """Подсказка паузы по исполнителю: внешний провайдер, сервер API чат-завершений своего контура или Ollama."""
+    if str((execution or {}).get("trust") or "") == "external":
+        return PAUSE_PROVIDER_NOTE
+    return PAUSE_SERVER_NOTE if own_chat_server(execution) else PAUSE_OLLAMA_NOTE
 
 
 def pause_text(error: Exception) -> str:
@@ -188,9 +201,10 @@ SLOW_NOT_HELPED = i18n.N_("Модель работала медленно ({tps}
 # (run_errors.shown_error), по этому списку: точный текст, шаблон с подстановками или фраза внутри составного текста.
 FAILURE_TEMPLATE = i18n.N_("{what}: {error} (ошибка {eid})")  # формат logsafe.failure_text
 STORED_TEXTS = (
-    CLONE_GONE_NOTE, CHANGED_NOTE, CODE_CHANGED_NOTE, PARTIAL_NOTE, DB_UNKNOWN_PAUSE, DB_RUN_PAUSE, DB_BUSY_PAUSE,
-    LEGACY_RUN_NOTE, DISABLED_PROFILE_NOTE, PAUSE_OLLAMA_NOTE, PAUSE_PROVIDER_NOTE, PAYMENT_NOTE, PROMPT_DOUBT_NOTE,
-    REMOTE_WINDOW_NOTE, APP_STOPPED_NOTE, RUN_PROJECT_MISSING, PROMPT_CHANGED, INTERNAL_ERROR, MODEL_NOT_LISTED,
+    CLONE_GONE_NOTE, CHANGED_NOTE, CODE_CHANGED_NOTE, PARTIAL_NOTE, PARTIAL_TEXT, DB_UNKNOWN_PAUSE, DB_RUN_PAUSE,
+    DB_BUSY_PAUSE, LEGACY_RUN_NOTE, DISABLED_PROFILE_NOTE, PAUSE_OLLAMA_NOTE, PAUSE_PROVIDER_NOTE, PAUSE_SERVER_NOTE,
+    PAUSE_SERVER_TEXT, PAYMENT_NOTE, PROMPT_DOUBT_NOTE, REMOTE_WINDOW_NOTE, APP_STOPPED_NOTE, RUN_PROJECT_MISSING,
+    PROMPT_CHANGED, INTERNAL_ERROR, MODEL_NOT_LISTED,
     MODEL_NOT_IN_OLLAMA, NO_SNAPSHOT_NOTE, FINDING_GONE_NOTE, NO_CODE_NOTE, RETRY_NO_ANSWER, RETRY_ALSO_SILENT,
     UNLOAD_FORBIDDEN_NOTE, SLOW_RELOAD_FAILED, UNLOAD_INTERRUPTED, UNLOAD_TIMEOUT, SLOW_RELOADED, SLOW_NOT_HELPED,
     FAILURE_TEMPLATE, i18n.N_("Не удалось собрать контекст"), i18n.N_("Не удалось сохранить срез"),
@@ -896,6 +910,8 @@ class TriageRunner:
                          round(run["last_tps"], 1) if run["last_tps"] else None),
             "tps_avg": round(tps_avg, 1) if tps_avg else None,
             "remote_executor": remote,
+            # видеокарта и память этого компьютера – по классу исполнителя (local), как у сборщика метрик (ADR-0102 п. 9)
+            "host_metrics": host_metrics_of(execution),
             "remote_where": REMOTE_WHERE.get(str((execution or {}).get("trust") or ""), REMOTE_WHERE[""]),
             "remote_trust": str((execution or {}).get("trust") or "")
             if remote else "",
@@ -1052,6 +1068,10 @@ class TriageRunner:
             if refused:
                 self._finish(run_id, "paused", refused)
                 return
+            if own_chat_server(execution):
+                # свой сервер: модель могли выгрузить или ещё загружают – пауза, после загрузки «Продолжить» (ADR-0159)
+                self._finish(run_id, "paused", f"{OWN_MODEL_MISSING.format(model=run['model'])} {pause_note(execution)}")
+                return
             self._finish(run_id, "error", (MODEL_NOT_LISTED if remote else MODEL_NOT_IN_OLLAMA).format(model=run['model']))
             return
         # Паспорт окружения сохраняется при каждом продолжении, без зависимости от браузера.
@@ -1069,18 +1089,27 @@ class TriageRunner:
             gpu = None  # Необязательная метрика не останавливает разбор находок.
         hardware = ({'name': gpu.get('name'), 'memory_total_mb': gpu.get('memory_total_mb'),
                      'gpus': [{'name': g.get('name'), 'memory_total_mb': g.get('memory_total_mb')} for g in gpu.get('gpus', [])]} if gpu else None)
+        if remote:
+            # удалённый API получает поля профиля из снимка (предел ответа, формат, рассуждение), а не параметры Ollama:
+            # temperature, seed и num_predict ему не передаются (llm_chat.chat_json, ADR-0159)
+            chat = chat_settings(execution)
+            passport_options = {'max_tokens': int(chat['max_output']), 'response_mode': chat['response_mode'],
+                                'context_window': int(chat['context_window']) if chat['context_window'] else None}
+            passport_think = ",".join(p for p in (chat['thinking'], chat['effort']) if p) or None
+            passport_limit = None
+        else:
+            passport_options = {**DEFAULT_OPTIONS, **options}
+            # по сведениям сервера (семейство и возможности модели); у рассуждающей – предел по остатку окна
+            passport_think = applied_think(think_rule, run['model'], {
+                'details': {'family': selected_model.get('family') or ''},
+                'capabilities': selected_model.get('capabilities')})
+            passport_limit = thinking_limit(execution, passport_think)[0]
         environment(self.db, run_id, {
             'app_version': __version__, 'prompt_version': run['prompt_version'],
             'model': {key: selected_model.get(key) for key in ('name', 'digest', 'size', 'params', 'quant', 'family', 'context_length')},
             # параметры и уровень рассуждения – из снимка исполнителя (ADR-0102), а не из текущих настроек
             'execution_id': execution['id'], 'provider_id': execution.get('provider_id'),
-            'options': {**DEFAULT_OPTIONS, **options},
-            # по сведениям сервера (семейство и возможности модели); у рассуждающей – предел по остатку окна
-            'think': applied_think(think_rule, run['model'], {'details': {'family': selected_model.get('family') or ''},
-                                                              'capabilities': selected_model.get('capabilities')}),
-            'think_limit': thinking_limit(execution, applied_think(
-                think_rule, run['model'], {'details': {'family': selected_model.get('family') or ''},
-                                           'capabilities': selected_model.get('capabilities')}))[0],
+            'options': passport_options, 'think': passport_think, 'think_limit': passport_limit,
             'gpu': hardware, 'host_memory_total': (host.get('memory') or {}).get('total_bytes') if host.get('status') == 'fresh' else None,
             'host_status': host.get('status'),
             'code_revisions': self.db.revisions(project['id']),
@@ -1454,11 +1483,12 @@ class TriageRunner:
                     stats.drop_retries = 1
                 if external:
                     self._count_drop(run, drop_error is not None)
-        except SendNotAllowed:
+        except SendNotAllowed as e:
             # профиль выключен или отметка проекта снята перед отправкой (в том числе перед повтором – исход прежней
             # попытки известен): запрос не ушёл – метка снимается, находка остаётся в очереди, прогон – на паузу
             if external:
                 self.db.mark_item_sending(run_id, item_id, sending=False)
+            self._keep_partial(run_id, item_id, e)
             raise
         except PromptOverflowError as e:
             # Оценка длины промпта – эвристика с запасом (llm.estimate_tokens, llm.PROMPT_SAFETY_SHARE). Если сама
@@ -1466,10 +1496,14 @@ class TriageRunner:
             # промпта могло быть обрезано вместе с системным сообщением: такому ответу не доверяем (chat_json).
             measures = self._measures(e.stats, time.monotonic() - started)
             # у удалённого API это отказ его клиента до отправки по окну профиля (запрос не ушёл, не оплачен): совет
-            # про MODEL_NUM_CTX Ollama здесь ложный – текст клиента и совет про профиль
+            # про MODEL_NUM_CTX Ollama здесь ложный – текст клиента и совет про профиль; у своего сервера – и на
+            # повторе после прежних отправок (откат формата, повтор не по формату; ADR-0159), его замеры – из ошибки
             remote_kind = str((execution or {}).get("kind") or "ollama") in REMOTE_KINDS
-            text = f"{e} {REMOTE_WINDOW_NOTE}" if remote_kind and not getattr(e, "sent", False) else PROMPT_DOUBT_NOTE
-            self.db.finish_item(run_id, item_id, "error", case_hash=chash, error=text, **measures)
+            client_refused = remote_kind and (own_chat_server(execution) or not getattr(e, "sent", False))
+            text = f"{e} {REMOTE_WINDOW_NOTE}" if client_refused else PROMPT_DOUBT_NOTE
+            partial = _stats_partial(e)
+            self.db.finish_item(run_id, item_id, "error", case_hash=chash, error=text + (PARTIAL_NOTE if partial else ""),
+                                stats_partial=partial, **measures)
             return ""
         except LlmError as e:
             partial = _stats_partial(e)
@@ -1490,6 +1524,11 @@ class TriageRunner:
                 # ответ получен: серия обрывов прервана, если обрыва не было; обрыв, после которого повтор получил
                 # известный отказ, – тоже обрыв (ревью Codex, круг 18)
                 self._count_drop(run, bool(getattr(e, "drop_retries", 0)))
+            if getattr(e, "server_unavailable", False):
+                # свой сервер временно не принимает запросы или модели нет в его списке (ADR-0159): находка остаётся
+                # в очереди, прогон – на паузу с подсказкой проверить сервер
+                self._keep_partial(run_id, item_id, e)
+                return str(e)
             if getattr(e, "reason", None):
                 # известный окончательный исход (ответ получен и разобран, ADR-0106): находка – ошибка сразу, с
                 # расходом ответа; служебный опрос сервера не нужен – его сбой не оставит находку в очереди и не
@@ -1503,9 +1542,11 @@ class TriageRunner:
                 # на паузу с причиной
                 self.db.mark_item_sending(run_id, item_id, sending=False)
                 return PAYMENT_NOTE
-            if not self._server_alive(client):
+            # окончательная ошибка своего сервера (404 при модели в свежем /models) – без опроса «сервер жив»
+            if not getattr(e, "final_error", False) and not self._server_alive(client):
                 if external:  # ответ сервера был (или запрос не ушёл) – исход известен, метка снимается
                     self.db.mark_item_sending(run_id, item_id, sending=False)
+                self._keep_partial(run_id, item_id, e)
                 return str(e)
             # Модель могла сгенерировать ответ не по формату: её токены и время входят в среднюю скорость
             # прогона; после сбоя связи замеры прерванной попытки неизвестны – находка помечается
@@ -1568,11 +1609,13 @@ class TriageRunner:
         if linked is None:
             return ""
         if linked:
-            # после обрыва замеры неполные: что модель успела сгенерировать в оборванной попытке, неизвестно; время
-            # находки с повтором – не образец для оценки оставшегося
+            # после обрыва замеры неполные: что модель успела сгенерировать в оборванной попытке, неизвестно; так же –
+            # после отправки, которую свой сервер отклонил без расхода (ADR-0159); время находки с повтором – не образец
+            # для оценки оставшегося
+            partial = bool(stats.drop_retries or stats.unmetered_sends)
             retry_busy(lambda: self.db.finish_item(run_id, item_id, "done", case_hash=chash, verdict_id=verdict_id,
-                                                   eta_sample=eta_sample and not stats.drop_retries,
-                                                   stats_partial=bool(stats.drop_retries), **measures))
+                                                   eta_sample=eta_sample and not partial,
+                                                   stats_partial=partial, **measures))
         else:
             retry_busy(lambda: self.db.finish_item(run_id, item_id, "skipped", case_hash=chash, error=CHANGED_NOTE,
                                                    **measures))
@@ -1806,6 +1849,13 @@ class TriageRunner:
         и модель видит тот же код, что человек в карточке. Поля находки prompts.py уже маскирует как текст."""
         return [{**m, "content": mask_text(str(m.get("content") or ""), self._mask_key, env_style=False)[0]}
                 if m.get("role") == "user" else m for m in messages]
+
+    def _keep_partial(self, run_id: int, item_id: int, error: Exception) -> None:
+        """Находка остаётся в очереди после отправки, которую свой сервер отклонил без расхода в ответе (ADR-0159,
+        LlmStats.unmetered_sends): отметка неполных замеров сохраняется у неё до окончательной записи
+        (Database.finish_item), иначе после «Продолжить» замер считался бы полным и вошёл в оценку времени."""
+        if getattr(getattr(error, "stats", None), "unmetered_sends", 0):
+            self.db.mark_item_partial(run_id, item_id)
 
     @staticmethod
     def _server_alive(client: OllamaClient) -> bool:

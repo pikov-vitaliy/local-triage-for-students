@@ -132,12 +132,15 @@ def active_research(request: Request, last: int | None = None):
 @router.post("/api/model/warmup")
 def model_warmup(request: Request) -> dict:
     """Прогрев модели профиля по умолчанию для разбора кода (загрузка ВМ, ADR-0102 п. 10): только включённый профиль
-    класса local – общий сервер в сети выполняет чужие задачи и не прогревается; под общим правом на генерацию без
-    ожидания – занято: «холодный старт», а не ошибка. Ответ: {state: warm | cold | busy | skipped, ...}."""
+    класса local – общий сервер в сети выполняет чужие задачи и не прогревается; прогрев есть только у Ollama (сервер
+    API чат-завершений модель сам не загружает, ADR-0159); под общим правом на генерацию без ожидания – занято:
+    «холодный старт», а не ошибка. Ответ: {state: warm | cold | busy | skipped, ...}."""
     db, settings = db_of(request), settings_of(request)
     profile = profile_for(request)
     if not profile.get("enabled") or profile.get("trust") != "local":
         return {"state": "skipped", "reason": i18n._("профиль по умолчанию выключен или это сервер в сети")}
+    if str(profile.get("kind") or "ollama") != "ollama":
+        return {"state": "skipped", "reason": i18n._("прогрев есть только у Ollama")}
     model = str(profile.get("default_model") or settings.default_model)
     gate = gate_for(profile)
     if not gate.try_acquire("warmup"):

@@ -76,13 +76,22 @@ Terminal messages are in English by default; `npx local-triage --lang ru` shows 
 The model reads the code of a finding and suggests its verdict. You can also work without a model: you make the
 decisions, just without the hint.
 
-In the stand, open the **Examples** tab, the **Getting started** block, and choose one of two options.
+In the stand, open the **Examples** tab, the **Getting started** block, and choose one of three options.
 
 - **Ollama – a model on your computer.** Suitable if your graphics card has 16 GB of memory or more. The code stays on
   your computer.
   1. Install Ollama from https://ollama.com.
   2. In a terminal, run `ollama pull gpt-oss:20b` – the model is downloaded once, it takes several gigabytes.
   3. In the stand, click the "Ollama on this computer" preset link, then **Check** and **Save**.
+- **Strata or another Chat Completions API server on your computer.** Strata is supported: the server runs the
+  model on your computer and triages code the same way as Ollama.
+  1. Start the server and load a model in it.
+  2. In the stand, open **Settings → Model providers**, create a profile from the "Chat Completions API server on
+     this computer" preset, enter the server address (for Strata, `http://127.0.0.1:<port>/v1`), press **Check**
+     and **Save**.
+
+  You are responsible for the server running the model itself and not forwarding code elsewhere. Step-by-step setup:
+  https://github.com/pikov-vitaliy/local-triage-for-students/blob/main/docs/local-chat-server.md
 - **DeepSeek – a model on the internet.** Suitable for any computer. You need your own DeepSeek API key
   (https://platform.deepseek.com); requests to the model are paid.
   1. Get a key in your DeepSeek account and set a spending limit there right away.
@@ -339,12 +348,21 @@ language» выберите «Русский» и нажмите «Save language
 Модель читает код находки и предлагает свой вердикт. Без модели тоже можно работать: решения принимаете вы, просто
 без подсказки.
 
-Откройте в стенде вкладку **«Примеры»**, блок **«Начало работы»**, и выберите один из двух вариантов.
+Откройте в стенде вкладку **«Примеры»**, блок **«Начало работы»**, и выберите один из трёх вариантов.
 
 - **Ollama – модель на вашем компьютере.** Подходит, если у видеокарты 16 ГБ памяти или больше. Код никуда не уходит.
   1. Установите Ollama с https://ollama.com.
   2. В терминале выполните `ollama pull gpt-oss:20b` – модель скачивается один раз, это несколько гигабайт.
   3. В стенде нажмите ссылку «заготовка «Ollama на этом компьютере»», затем «Проверить» и «Сохранить».
+- **Strata или другой сервер API чат-завершений на вашем компьютере.** Strata поддерживается: сервер исполняет
+  модель на вашем компьютере и разбирает код так же, как Ollama.
+  1. Запустите сервер и загрузите в нём модель.
+  2. В стенде откройте **«Настройки → Провайдеры моделей»**, создайте профиль заготовкой «Сервер API
+     чат-завершений на этом компьютере», укажите адрес сервера (у Strata – `http://127.0.0.1:<порт>/v1`), нажмите
+     **«Проверить»** и **«Сохранить»**.
+
+  За то, что сервер исполняет модель сам и не пересылает код дальше, отвечаете вы. Пошаговая настройка:
+  https://github.com/pikov-vitaliy/local-triage-for-students/blob/main/docs/local-chat-server.md
 - **DeepSeek – модель в интернете.** Подходит для любого компьютера. Нужен свой ключ API DeepSeek
   (https://platform.deepseek.com), запросы к модели платные.
   1. Получите ключ в кабинете DeepSeek и сразу поставьте там лимит расхода.

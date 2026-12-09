@@ -681,15 +681,18 @@ def start_panel(request: Request) -> dict:
                       "«код не секретный» при создании, и профиль назначается сразу; Demo Library – тоже с отметкой. "
                       "{research}", name=chosen['name'], research=research)
     elif code_profile_fits(chosen, {"external_allowed": 0}):
+        # сервер API чат-завершений с назначением «исследование» назначается проекту и для исследования
+        # (apply_examples_profile)
+        research = (i18n._("через этот же профиль") if research_profile_ok(chosen) else common_research(request))
         if trust == "lan":
             mode = i18n._("Профиль «{name}» работает в локальной сети: назначается проекту сразу. Исследование "
-                          "компонентов – {research}.", name=chosen['name'], research=common_research(request))
+                          "компонентов – {research}.", name=chosen['name'], research=research)
         else:
             mode = i18n._("Профиль «{name}» работает на этом компьютере: назначается проекту сразу. Исследование "
-                          "компонентов – {research}.", name=chosen['name'], research=common_research(request))
+                          "компонентов – {research}.", name=chosen['name'], research=research)
     else:
-        mode = i18n._("Профиль «{name}» не годится для разбора кода (для кода в локальной сети принимается только "
-                      "Ollama): проекты из каталога получат профиль по умолчанию.", name=chosen['name'])
+        mode = i18n._("Профиль «{name}» не годится для разбора кода (Messages API в сети организации код не "
+                      "разбирает): проекты из каталога получат профиль по умолчанию.", name=chosen['name'])
     checks = []
     if chosen is not None:
         from app.routes.providers import check_state

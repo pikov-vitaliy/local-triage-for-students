@@ -98,9 +98,11 @@ def code_reason(status: str | None, reason: str | None, file: str | None, lines:
 
 MASKED_LABELS = Labels({"SECRET": "секретов", "EMAIL": "адресов почты", "PHONE": "телефонов", "INN": "ИНН", "SNILS": "СНИЛС",
                  "PASSPORT": "паспортов"})
+# waiting_answer – фаза waiting удалённого API без потока (свой сервер API чат-завершений, ADR-0159): фрагментов нет
 PHASE_LABELS = Labels({"context": "собирается контекст", "model": "запрос модели",
                 "waiting":"ожидание первого фрагмента", "generating":"модель формирует ответ",
-                "validating":"проверяется ответ", "saving":"сохраняется результат"})
+                "validating":"проверяется ответ", "saving":"сохраняется результат",
+                "waiting_answer": "ожидание ответа модели"})
 # откуда имя модели в списке выбора, если сервер не отдал список моделей (ADR-0106 п. 7)
 MODEL_ORIGIN_LABELS = Labels({"profile": "имя из профиля, список моделей сервер не отдаёт",
                               "verdict": "модель прежнего разбора, список моделей сервер не отдаёт"})
