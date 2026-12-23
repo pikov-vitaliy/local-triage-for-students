@@ -26,7 +26,7 @@
   </dl>
   {% if entity_rows %}
   <div class="table-wrap"><table class="table" id="hub-assignment-entities">
-    <thead><tr><th scope="col">{{ _("Что") }}</th><th scope="col">{{ _("Перенесено") }}</th><th scope="col">{{ _("В архив") }}</th></tr></thead>
+    <thead><tr><th scope="col">{{ _("Что") }}</th><th scope="col">{{ _("Перенесено") }}</th><th scope="col">{{ _("Снято в архив") }}</th></tr></thead>
     <tbody>
     {% for e in entity_rows %}<tr><td>{{ e.label }}</td><td>{{ e.moved }}</td><td>{{ e.archived }}</td></tr>{% endfor %}
     </tbody>

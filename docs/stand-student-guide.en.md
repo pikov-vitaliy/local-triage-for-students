@@ -23,7 +23,8 @@ language** and press **Save language**.
 ## Order of the lesson
 
 1. Connect a model (section 2). You can also work without one: the decisions are yours, just without the hint.
-2. On the **Examples** page, wait until the example source code is downloaded and press **Create project** (section 3).
+2. On the **Examples** page, press **Create project** (section 3). Demo Library is ready right away; for the other
+   examples, press **Refresh** until the card says "Downloaded".
 3. On the project page, start **SAST triage by the model** with the scope you need (section 4). Begin with this step
    rather than with single cards: the model goes through the whole list while you read the code.
 4. While the run is in progress, open finding cards and make decisions. The **Triage progress** bar and the **Tasks**
@@ -459,10 +460,14 @@ This behaviour may look like a bug, but it is intentional.
   verdict is what it is, the data path. Expand it once and the stand remembers: it stays open on other cards too.
 - **"Re-analyze with a model" and "Move to archive" are inside collapsed blocks.** These are rare actions: a repeated analysis keeps
   the model busy for a long time (the **Re-analyze with a model** block on the finding card), and archiving removes the project from
-  the list (the **Project settings** block). Archiving asks for confirmation first. **Delete project…** is there too and leads to a
-  separate confirmation page.
-- **An example cannot have a second project.** Each example has one project, which keeps your decisions. Once it exists, the example
+  the list (the **Project settings** block on the project page, which also has **Delete project…**). In the project list the same
+  actions are the **Archive** and **Delete…** buttons. Archiving asks for confirmation first, and deletion opens a separate
+  confirmation page.
+- **The example card opens the finished project and does not create a second one.** Each example has one project, which keeps your decisions. Once it exists, the example
   card shows **Open project**. For a clean copy of the code, use **Download again**; your decisions are not lost.
+  The **Create demo project** button on the **Projects** page creates one more Demo Library
+  project each time. If a new version of the stand brings updated example code, the card shows **Create project** again,
+  and the previous project stays in the list.
 - **Feeds load one at a time.** While one archive is being processed, the **Upload** buttons on the other cards are unavailable. Wait
   for the "Done" line and load the next one.
 - **After the stand is killed in Task Manager, the next start waits.** The stand prints "A previous app process still holds the data

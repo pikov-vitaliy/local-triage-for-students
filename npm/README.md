@@ -175,8 +175,9 @@ components, so they only have SAST findings.
 
 ![The Examples page](https://raw.githubusercontent.com/pikov-vitaliy/local-triage-for-students/main/docs/images/stand/01-examples.png)
 
-1. After the first start, the stand downloads the source code of the examples from GitHub by itself. Wait until the
-   card shows that the example is downloaded. If it says "Not downloaded", press **Download**.
+1. Demo Library is ready right away. After the first start, the stand downloads the source code of the other examples
+   from GitHub by itself. Press **Refresh** to see whether the card says "Downloaded". If it says "Not downloaded",
+   press **Download**; if the first download failed, press **Retry**.
 2. Press **Create project**. The stand loads the example's findings and opens the project page.
 
 Each example has one project. Once it is created, the card shows **Open project** instead of **Create project**: your
@@ -277,12 +278,14 @@ This behaviour may look like a bug, but it is intentional.
   cards too.
 - **"Re-analyze with a model" and "Move to archive" are inside collapsed blocks.** These are rare actions: a repeated
   analysis keeps the model busy for a long time (the "Re-analyze with a model" block on the finding card), and the
-  archive removes a project from the list (the **Project settings** block). They sit in collapsed blocks so that
-  nobody presses them by accident; archiving asks for confirmation first. Deleting a project is there as well, in
-  **Project settings**, and leads to a separate confirmation page.
-- **An example cannot have a second project.** Each example has one project, which keeps your decisions. Once the
+  archive removes a project from the list (the **Project settings** block on the project page, which also has
+  **Delete project…**). In the project list the same actions are the **Archive** and **Delete…** buttons. Archiving asks
+  for confirmation first, and deletion opens a separate confirmation page.
+- **The example card opens the finished project and does not create a second one.** Each example has one project, which keeps your decisions. Once the
   project exists, the example card shows **Open project**. For a clean copy of the code, use **Download again** – your
-  decisions are not lost.
+  decisions are not lost. The **Create demo project** button on the **Projects** page creates one more Demo Library
+  project each time. If a new version of the stand brings updated example code, the card shows **Create project** again,
+  and the previous project stays in the list.
 - **Vulnerability feeds load one at a time.** While one archive is being processed, the **Upload** buttons on the other
   cards are unavailable. Wait until it is done and load the next one.
 - **GitHub shows hundreds of vulnerability alerts.** They refer to the dependency snapshots of the training examples
@@ -584,8 +587,9 @@ OWASP RailsGoat, DVGA, go-test-bench, VulnerableLightApp, OWASP crAPI, Vulnserve
 
 ![Страница «Примеры»](https://raw.githubusercontent.com/pikov-vitaliy/local-triage-for-students/main/docs/images/stand/ru/01-examples.png)
 
-1. После первого запуска стенд сам скачивает исходный код примеров с GitHub. Подождите, пока на карточке появится
-   «Скачан». Если написано «Не скачан», нажмите «Скачать».
+1. Demo Library готова сразу. Исходный код остальных примеров стенд после первого запуска сам скачивает с GitHub:
+   нажимайте «Обновить», пока на карточке не появится «Скачан». Если написано «Не скачан», нажмите «Скачать», если
+   первое скачивание не удалось – «Повторить».
 2. Нажмите **«Создать проект»**. Стенд загрузит находки примера и откроет страницу проекта.
 
 У каждого примера один проект. Когда он уже создан, на карточке вместо «Создать проект» стоит «Открыть проект»: ваши
@@ -676,8 +680,8 @@ https://github.com/pikov-vitaliy/local-triage-for-students/blob/main/docs/stand-
 Это поведение может показаться ошибкой, но оно намеренное.
 
 - **Подробности разбора модели свёрнуты.** Если у находки есть вердикт модели, в шаге 2 карточки видны он сам, уверенность модели и итог. Свёрнут только раздел «Подробности разбора» – что делает код, почему такой вердикт, путь данных. Раскройте его один раз, и стенд запомнит: дальше он будет открыт и в других карточках.
-- **«Пересмотреть моделью» и «Убрать в архив» спрятаны в свёрнутых блоках.** Это редкие действия: повторный разбор надолго занимает модель (блок «Пересмотреть моделью» в карточке находки), архив убирает проект из списка (блок «Параметры проекта»). Чтобы их не нажали случайно, они лежат в свёрнутых блоках; архив перед действием спрашивает подтверждение. «Удалить проект» – там же, в «Параметрах проекта», и ведёт на отдельную страницу подтверждения.
-- **У примера нельзя создать второй проект.** У каждого примера один проект: в нём хранятся ваши решения. Когда проект создан, на карточке примера стоит «Открыть проект». Чистая копия кода – кнопка «Скачать заново», решения при этом не пропадают.
+- **«Пересмотреть моделью» и «Убрать в архив» спрятаны в свёрнутых блоках.** Это редкие действия: повторный разбор надолго занимает модель (блок «Пересмотреть моделью» в карточке находки), архив убирает проект из списка (блок «Параметры проекта» на странице проекта, там же «Удалить проект…»). В списке проектов те же действия – кнопки «В архив» и «Удалить…». Архив перед действием спрашивает подтверждение, удаление открывает отдельную страницу подтверждения.
+- **Карточка примера открывает готовый проект, а второй не создаёт.** У каждого примера один проект: в нём хранятся ваши решения. Когда проект создан, на карточке примера стоит «Открыть проект». Чистая копия кода – кнопка «Скачать заново», решения при этом не пропадают. Кнопка «Создать демо-проект» на странице «Проекты» каждый раз создаёт ещё один проект Demo Library. Если в новой версии стенда обновился код примера, на карточке снова будет «Создать проект», а прежний проект останется в списке.
 - **Справочники загружаются по одному.** Пока разбирается один архив, кнопки «Загрузить» в других карточках недоступны. Дождитесь строки «Готово» и загрузите следующий.
 - **GitHub показывает сотни предупреждений об уязвимостях.** Они относятся к снимкам зависимостей учебных примеров (`examples/catalog/*/inputs/lock`): Juice Shop, WebGoat и другие приложения уязвимы нарочно, по этим снимкам студенты учатся разбирать находки SCA. Сам стенд эти зависимости не устанавливает и не запускает.
 - **После снятия стенда через Диспетчер задач следующий запуск ждёт.** Стенд пишет «A previous app process still holds the data folder – waiting for its lock mark to expire…» (с `--lang ru` – «Прежний процесс приложения ещё держит папку данных – жду, пока его отметка устареет…») и меньше чем через минуту продолжает сам, подключаясь к своей базе. Решения не теряются. Обычная остановка – Ctrl+C в окне стенда или закрыть окно.

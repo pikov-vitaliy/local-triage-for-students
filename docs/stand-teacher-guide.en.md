@@ -83,7 +83,7 @@ tested on this OS".
 ### First start: before the class
 
 On the first start the stand spends several minutes installing Python and the dependencies. Then it downloads the source
-code of all the examples from GitHub by itself, one at a time. The "Tasks" page shows the downloads in progress, and the
+code of all the examples except the built-in Demo Library from GitHub by itself, one at a time. The "Tasks" page shows the downloads in progress, and the
 example card shows the result: "Downloaded", or "Download failed" with the reason and a "Retry" button.
 
 If GitHub is unreachable, take the example folder from another computer where the same version of the stand has

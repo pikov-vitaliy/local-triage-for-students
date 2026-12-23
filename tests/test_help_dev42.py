@@ -17,7 +17,7 @@ from app import examples, vex  # noqa: E402
 from app.routes import examples as route  # noqa: E402
 from test_i18n import web_en  # noqa: E402, F401
 from test_npm_stand import stand  # noqa: E402, F401
-from test_web import web  # noqa: E402, F401
+from test_web import ORIGIN, web  # noqa: E402, F401
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = (ROOT / "app/templates/help.html").read_text(encoding="utf-8")
@@ -62,7 +62,7 @@ def test_npm_stand_shows_its_own_folders_address_and_version(stand):  # noqa: F8
     assert version and version.group(1) == build_info()["version"]
     assert 'id="help-data"' not in page and "--local-only" in page and "Скачать заново" in page
     assert "Проверить установку" in page and "local-triage --doctor --network" in page
-    assert "При скачивании примера – запрос архива" in page and "Диспетчер задач" in page
+    assert "Стенд сам скачивает недостающие примеры при запуске – запрос архивов" in page and "codeload.github.com" in page and "Диспетчер задач" in page
     assert 'id="help-net-hub"' not in page and 'id="help-start-other"' not in page
 
 
@@ -448,3 +448,65 @@ def test_rules_are_worded_the_same_in_every_place():
         texts["README.md"] = plain((ROOT / "README.ru.md").read_text(encoding="utf-8"))
     missing = [(name, phrase) for phrase, names in CANON.items() for name in names if plain(phrase) not in texts[name]]
     assert not missing, missing
+
+
+# ------------------------------------------------------------------ сверка перед выпуском dev42
+
+
+@pytest.mark.parametrize(("lang", "quoted"), [("ru", r"кнопкой «([^»]+)»"), ("en", r'with the "([^"]+)" button')])
+def test_archive_hint_names_the_button_as_it_is_labelled(request, lang, quoted):
+    """Подсказка пустого архива зовёт нажать кнопку: подпись кнопки в списке проектов – та же, на обоих языках."""
+    from test_web import create_project
+
+    client = request.getfixturevalue("web" if lang == "ru" else "web_en").client
+    pid = create_project(client, "Проверка подписи")
+    row = client.get("/").text
+    form = row[row.index(f'action="/projects/{pid}/archive"'):]
+    label = html.unescape(re.sub(r"<[^>]+>", "", re.search(r"<button[^>]*>(.*?)</button>", form, re.S).group(1))).strip()
+    hint = re.search(quoted, html.unescape(client.get("/projects/archive").text))
+    assert hint and hint.group(1) == label
+
+
+def test_readme_names_the_real_page_size_and_no_old_worker():
+    readme = next(p for p in (ROOT / "README.ru.md", ROOT / "README.md") if p.is_file()).read_text(encoding="utf-8")
+    assert re.findall(r"перейти к номеру; по умолчанию (\d+)", readme) == ["200"]  # выдачу проверяет соседний тест
+    assert "Замените исполнитель на поставляемый с этой версией" in readme and "0.9.25.dev2, протокол 2" not in readme
+
+
+def test_tables_named_in_the_readme_show_200_rows_by_default(web, tmp_path):  # noqa: F811
+    """Размер страницы – по строкам в выдаче, а не по константе и не по подписи: 200 на первой странице, 5 на второй."""
+    from test_feeds import load_cwe
+    from test_sca_cvss import row, upload_table
+    from test_web import create_project
+
+    pid = create_project(web.client, "Большая выгрузка")
+    upload_table(web, pid, [row(str(n), f"org.demo:lib-{n}", "5.0") for n in range(1, 206)])
+    weakness = ('<Weakness ID="{n}" Name="Demo {n}" Abstraction="Base" Structure="Simple" Status="Draft">'
+                '<Description>Demo.</Description></Weakness>')
+    load_cwe(web, tmp_path, '<Weakness_Catalog xmlns="http://cwe.mitre.org/cwe-7" Name="CWE" Version="9.9" Date="2026-01-01">'
+             '<Weaknesses>' + "".join(weakness.format(n=n) for n in range(5001, 5206)) + '</Weaknesses></Weakness_Catalog>')
+    for address, mark in ((f"/projects/{pid}/findings", r'<tr id="finding-(\d+)"'),
+                          (f"/projects/{pid}/sca", r'data-component="([^"]+)"'),
+                          (f"/projects/{pid}/components", r'<tr id="component-([^"]+)"'),
+                          ("/cwe", r'data-label="ID"[^>]*><strong[^>]*>\s*<a [^>]*href="/cwe/CWE-(\d+)"')):
+        pages = [web.client.get(address + tail).text for tail in ("", "?page=2")]
+        first, second = (re.findall(mark, page) for page in pages)  # список, а не множество: повтор строки – ошибка
+        assert (len(first), len(second), len({*first, *second})) == (200, 5, 205), address
+        for page, span in zip(pages, ("1–200", "201–205"), strict=True):
+            assert re.search(r'<option value="200" selected', page), address
+            assert re.search(span + r"\D+205", re.sub(r"<[^>]+>|\s+", "", page)), (address, span)
+
+
+@pytest.mark.parametrize(("lang", "label", "first", "ready"), [("ru", "Повторить", "Если первое скачивание", "Demo Library готова сразу"),
+                                                               ("en", "Retry", "If the first download", "Demo Library is ready right away")])
+def test_start_block_names_the_button_shown_after_a_failed_download(stand, monkeypatch, lang, label, first, ready):  # noqa: F811
+    entry = next(e for e in examples.load_catalog()["examples"] if examples.is_downloadable(e))
+    monkeypatch.setitem(examples._STATE, entry["id"], {"phase": "failed", "message": "нет сети"})
+    assert stand.client.post("/settings/language", data={"lang": lang}, headers=ORIGIN,
+                             follow_redirects=False).status_code == 303
+    page = html.unescape(stand.client.get("/examples").text)
+    card = page[page.index(f'id="ex-{entry["id"]}"'):]
+    button = re.search(rf'action="/examples/{entry["id"]}/fetch".*?</svg>(.*?)</button>', card, re.S).group(1).strip()
+    start = re.sub(r"<[^>]+>", "", page[page.index('id="start"'):page.index('class="example-grid')])
+    assert button == label
+    assert re.search(rf'[«"]{label}[»"]', start) and first in start and ready in start
