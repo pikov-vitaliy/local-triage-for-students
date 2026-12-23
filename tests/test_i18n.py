@@ -79,6 +79,9 @@ def test_js_catalog_only_in_english():
     with i18n.use("en"):
         part = i18n.js_catalog()
         assert part and not any(CYR.search(v) for v in part.values())
+        # подсказка после неудачного копирования называет кнопку так, как она подписана
+        button = i18n._("Скопировал вручную")
+        assert button and f'"{button}"' in part["Не скопировано в буфер: текст выделен – нажмите Ctrl+C, затем «Скопировал вручную»"]
 
 
 # ============================================================================ модель: строка языка ответа
@@ -155,11 +158,13 @@ def test_own_where_section_kept_with_free_text_after_field():
 
 
 def test_body_key_keeps_operator_text_literal():
-    one = "X\n\nRationale:\nDescription is parsed as JSON."
-    two = "X\n\nRationale:\nОписание is parsed as JSON."
+    phrase = _body("en").split("\n")[0]
+    one = f"{phrase}\n\nRationale:\nDescription is parsed as JSON."
+    two = f"{phrase}\n\nRationale:\nОписание is parsed as JSON."
     assert defect.body_key(one) != defect.body_key(two)
-    assert defect.body_key("X\n\nRationale:\nA.") == defect.body_key("X\n\nОбоснование:\nA.")
-    assert defect.body_key("X\n\nRationale:\nBranch: release") != defect.body_key("X\n\nRationale:\nВетка: release")
+    assert defect.body_key(f"{phrase}\n\nRationale:\nA.") == defect.body_key(f"{phrase}\n\nОбоснование:\nA.")
+    assert defect.body_key(f"{phrase}\n\nRationale:\nBranch: release") != defect.body_key(
+        f"{phrase}\n\nRationale:\nВетка: release")
 
 
 def test_run_language_is_kept_and_db_errors_are_not_swallowed():
@@ -287,6 +292,24 @@ def test_switch_language_and_keep_it_after_restart(tmp_path):
             assert '<html lang="ru"' in client.get("/settings").text
     finally:
         fake.close()
+
+
+def test_sca_filter_by_agent_conclusion_is_update_not_refresh(web_en):
+    """«Обновить» над списком SCA – отбор по выводу агента. Кнопка с тем же msgid по-английски «Refresh», поэтому подпись
+    отбора проверяется на самой странице, на обоих языках."""
+    client = web_en.client
+    created = client.post("/projects/demo", headers=ORIGIN, follow_redirects=False)
+    pid = int(created.headers["location"].split("/")[2].split("?")[0])
+
+    def label() -> list[str]:
+        page = client.get(f"/projects/{pid}/sca").text
+        return re.findall(r'<a class="chip[^"]*" href="[^"]*[?&;]show=update#[^"]*"[^>]*>([^<]+?) <span class="chip-count">', page)
+
+    with i18n.use("en"):
+        assert i18n._("Обновить") == "Refresh"  # иначе путать было бы не с чем
+    assert label() == ["Update"]
+    client.post("/settings/language", data={"lang": "ru"}, headers=AS_HTML, follow_redirects=False)
+    assert label() == ["Обновить"]
 
 
 def test_stand_pages_in_english_have_no_russian_text(web_en):

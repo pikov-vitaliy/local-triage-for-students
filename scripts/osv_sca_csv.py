@@ -263,6 +263,8 @@ def osv_json_rows(path: Path) -> list[dict]:
     import sca_step
 
     report = json.loads(path.read_text(encoding="utf-8"))
+    if wrong := sca_step.osv_wrong(report):  # пустой отчёт допустим, повреждённый – нет: уязвимость пропала бы молча
+        raise SystemExit(f"{path}: {wrong} – CSV не записан")
     entries, _ = sca_step.osv_entries(report, "", "", fixed_version, cvss_score)
     return [{"ecosystem": e["ecosystem"].lower(), "component": e["name"], "version": e["version"], "cve": e["cve"],
              "cvss": e["cvss"], "fixed": e["fixed"], "note": "", "osv_id": e["osv_id"],

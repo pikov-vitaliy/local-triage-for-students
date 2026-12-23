@@ -10,6 +10,7 @@ import html
 import json
 import math
 import re
+from decimal import ROUND_HALF_UP, Context, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,7 @@ PHASE_LABELS = Labels({"context": "собирается контекст", "mode
                 "waiting_answer": "ожидание ответа модели"})
 # откуда имя модели в списке выбора, если сервер не отдал список моделей (ADR-0106 п. 7)
 MODEL_ORIGIN_LABELS = Labels({"profile": "имя из профиля, список моделей сервер не отдаёт",
+                              "unlisted": "не подтверждена, список моделей получен не весь",
                               "verdict": "модель прежнего разбора, список моделей сервер не отдаёт"})
 
 
@@ -129,11 +131,16 @@ def num(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+_AS_BROWSER = Context(prec=400, rounding=ROUND_HALF_UP)  # точности хватает любому float
+
+
 def fmt_num(value: Any, digits: int = 1) -> str:
+    """Число с digits знаками после запятой. Ровная половина – от нуля, как toFixed в браузере: число, которое пишет
+    страница, после опроса пишет скрипт (встроенный формат округляет половину к чётному)."""
     number = num(value)
     if number is None:
         return "–"
-    text = f"{number:.{digits}f}"
+    text = f"{Decimal(number).quantize(Decimal(1).scaleb(-digits), context=_AS_BROWSER):f}"
     return text.replace(".", ",") if i18n.current() == "ru" else text  # десятичный знак – по языку интерфейса
 
 
@@ -163,19 +170,25 @@ def model_option(model: Any) -> str:
     return f"{label} – {origin}" if origin else label
 
 
+def whole(number: float) -> int:
+    """Неотрицательное число до целого, половина – вверх, как Math.round в браузере: значение, которое пишет страница,
+    после опроса пишет скрипт, и при встроенном round (половина – к чётному) они расходились."""
+    return math.floor(number + 0.5)
+
+
 def fmt_mib(value: Any) -> str:
     number = num(value)
     if number is None:
         return "–"
     return i18n._("{size} ГБ", size=fmt_num(number / 1024)) if number >= 1024 else i18n._("{size} МБ",
-                                                                                           size=round(number))
+                                                                                           size=whole(number))
 
 
 def fmt_duration(value: Any) -> str:
     number = num(value)
     if number is None:
         return "–"
-    seconds = max(0, int(round(number)))
+    seconds = max(0, whole(number))
     if seconds < 60:
         return i18n._("{sec} с", sec=seconds)
     minutes, seconds = divmod(seconds, 60)
@@ -428,10 +441,11 @@ def make_templates() -> Jinja2Templates:
     from app.hub_ops import error_text as hub_error_text  # хранимые ошибки операций Hub – при показе (ADR-0158)
     from app.defect_drafts import conflict_text
     from app.run_errors import shown_error
+    from app.osv_texts import coverage_note
     from app.sca_research_net import reason_text as research_reason
     # хранимые русские тексты (канонические, по ним идёт классификация) – на языке интерфейса при показе (ADR-0158)
     from app.examples import rule_text
-    env.filters.update(conflict_text=conflict_text, run_error=shown_error, research_reason=research_reason,
+    env.filters.update(conflict_text=conflict_text, run_error=shown_error, research_reason=research_reason, coverage_note=coverage_note,
                        rule_text=rule_text, tr=i18n._,
                        hub_error=hub_error_text)
     env.globals.update(hub_error_text=hub_error_text, _=i18n._, N_=i18n.N_, lang=i18n.html_lang, js_catalog=i18n.js_catalog, plural=plural)

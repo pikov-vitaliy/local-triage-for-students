@@ -283,6 +283,7 @@ def test_formatting_and_feeds_run_outside_the_lock(case):
 
 # ============================================================================ (9) занятость базы и ожидание замка
 
+@pytest.mark.timing
 def test_lock_wait_is_bounded(tmp_path, monkeypatch):
     database = Database(tmp_path / "triage.db")
     try:

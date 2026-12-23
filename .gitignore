@@ -1,5 +1,6 @@
 # Данные приложения и локальные настройки
 data/
+!tests/data/
 backups/
 data-dev/
 .env

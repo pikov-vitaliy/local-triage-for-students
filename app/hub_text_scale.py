@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
 
 from app import i18n, package_identity
@@ -25,8 +26,9 @@ OUTCOMES = i18n.Labels({"true_positive": "истинная (дефект)", "fal
                         "risk_accepted": "риск принят", "uncertain": "решение не принято"})
 
 
-def _mark(review: dict, current: str, prior: str) -> dict:
-    """Отметка «Внесено в Hub» решения: есть ли, откуда, по какому тексту (прежнему, нынешнему или другому)."""
+def _mark(review: dict, current: Iterable[str], prior: str) -> dict:
+    """Отметка «Внесено в Hub» решения: есть ли, откуда, по какому тексту (прежнему, нынешнему или другому). current –
+    нынешний текст на обоих языках: отметку могли поставить при другом языке интерфейса (ADR-0158, бэклог 142)."""
     if not review.get("entered_hub"):
         return {"entered": False, "origin": "", "basis": ""}
     origin = str(review.get("entered_origin") or "")
@@ -41,7 +43,7 @@ def _mark(review: dict, current: str, prior: str) -> dict:
         basis = i18n._("без отпечатка текста")
     elif text_hash(prior) in hashes:
         basis = i18n._("по прежнему тексту")
-    elif text_hash(current) in hashes:
+    elif {text_hash(text) for text in current} & hashes:
         basis = i18n._("по нынешнему тексту")
     else:
         basis = i18n._("по другому тексту")
@@ -93,19 +95,24 @@ def report(db: Database, settings: Any, project_id: int, store: Any) -> dict:
             prior = sast_routes.saved_hub_text_v4(f, review, settings.team_name)
             if not prior:
                 continue
-            current = sast_routes.sast_entered_text(db, settings, project_id, f, review)
+            current = sast_routes.both_languages(
+                lambda f=f, review=review: sast_routes.sast_entered_text(db, settings, project_id, f, review))
+            if prior in current:  # прежний текст – русский: при английском интерфейсе он «другой» только языком
+                continue
             sast_rows.append({"hub_id": f.hub_id, "id": row["id"], "outcome": OUTCOMES.get(outcome, outcome),
                               **_mark(review, current, prior)})
         elif row["kind"] != "SCA":  # DAST, SCA-license: до 0.10.0.dev21 текущим был формат hub_text_v1
             prior = sast_routes.saved_hub_text_v1(f, review, settings.hub_status_map)
-            current = sast_routes.saved_hub_text(f, review, settings.hub_status_map)
-            if prior and prior != current:
+            current = sast_routes.both_languages(
+                lambda f=f, review=review: sast_routes.saved_hub_text(f, review, settings.hub_status_map))
+            if prior and prior not in current:
                 other_rows.append({"hub_id": f.hub_id, "id": row["id"], "kind": row["kind"],
                                    "outcome": OUTCOMES.get(outcome, outcome), **_mark(review, current, prior)})
         elif row["kind"] == "SCA" and outcome in ("false_positive", "risk_accepted"):
-            current = sca_routes.saved_hub_text(db, settings, project_id, f, review)
+            current = sast_routes.both_languages(
+                lambda f=f, review=review: sca_routes.saved_hub_text(db, settings, project_id, f, review))
             prior = sca_routes.saved_hub_text_v4(db, settings, project_id, f, review)
-            if not prior or prior == current:
+            if not prior or prior in current:
                 continue
             sca_rows.append({"hub_id": f.hub_id, "id": row["id"], "outcome": OUTCOMES.get(outcome, outcome),
                              "component": f.package_display_name, "version": f.version,
@@ -119,20 +126,24 @@ def report(db: Database, settings: Any, project_id: int, store: Any) -> dict:
                                      db.get_review(project_id, chosen[0]["hub_id"]))
         if not view.get("legacy_text_sig_v4"):
             continue  # тело по прежним правилам то же – текст набора не изменился
+        anchor = chosen[0]
+        other = sca_routes.other_language_sigs(db, store, project_id, anchor["finding"],
+                                               db.get_review(project_id, anchor["hub_id"]))
         first = (packages.get(note["input_ref"]) or [{}])[0]
         sets.append({"component": first.get("component") or "", "version": first.get("version") or "",
-                     "set_no": note["set_no"], "members": _set_marks(db, project_id, chosen, view)})
+                     "set_no": note["set_no"], "members": _set_marks(db, project_id, chosen, view, other)})
     marks = sast_rows + sca_rows + other_rows + [m for s in sets for m in s["members"]]
     return {"sast": sast_rows, "sca": sca_rows, "other": other_rows, "sets": sets,
             "totals": {"sast": len(sast_rows), "sca": len(sca_rows), "other": len(other_rows), "sets": len(sets),
                        "entered": sum(1 for r in marks if r["entered"])}}
 
 
-def _set_marks(db: Database, project_id: int, members: list[dict], view: dict) -> list[dict]:
+def _set_marks(db: Database, project_id: int, members: list[dict], view: dict, other: dict) -> list[dict]:
     """Участники набора с отметками «Дефект создан в Hub»: по чему поставлена – по тексту набора прежних правил
     (legacy_text_sig_v4), нынешнему (text_sig) или другому. view – набор из того же сборщика дефекта, что у
-    карточки."""
-    current, prior = str(view.get("text_sig") or ""), str(view.get("legacy_text_sig_v4") or "")
+    карточки; other – подписи текста, собранного на втором языке интерфейса (sca.other_language_sigs)."""
+    current = {str(view.get("text_sig") or ""), *(other.get("entered") or [])} - {""}
+    prior = {str(view.get("legacy_text_sig_v4") or ""), *(other.get("legacy_v4") or [])} - {""}
     out = []
     for m in members:
         review = db.get_review(project_id, m["hub_id"]) or {}
@@ -140,7 +151,7 @@ def _set_marks(db: Database, project_id: int, members: list[dict], view: dict) -
     return out
 
 
-def _mark_by_sig(review: dict, current: str, prior: str) -> dict:
+def _mark_by_sig(review: dict, current: set[str], prior: set[str]) -> dict:
     """Как _mark, но по подписям тела набора SCA: у отметки от дефекта – entered_decision_hash, иначе
     entered_text_hash (как в карточке SCA)."""
     if not review.get("entered_hub"):
@@ -149,9 +160,9 @@ def _mark_by_sig(review: dict, current: str, prior: str) -> dict:
     sig = str((review.get("entered_decision_hash") if origin == "defect" else review.get("entered_text_hash")) or "")
     if not sig:
         basis = i18n._("без отпечатка текста")
-    elif prior and sig == prior:
+    elif sig in prior:
         basis = i18n._("по прежнему тексту")
-    elif current and sig == current:
+    elif sig in current:
         basis = i18n._("по нынешнему тексту")
     else:
         basis = i18n._("по другому тексту")

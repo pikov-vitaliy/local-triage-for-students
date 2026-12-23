@@ -9,6 +9,9 @@
 // подготовленного индекса (git write-tree), после – сам коммит. Сведения о сборке пишутся в npm/build.json (в выгрузке
 // нет .git), README пакета – из npm/README.md. Затем npm pack и страж по распакованному .tgz
 // (scripts/npm_package_guard.py). Выдаётся именно проверенный .tgz.
+//
+// npm 12 не кладёт npm-shrinkwrap.json в пакет, а в нём закреплены версии и контрольные суммы PostgreSQL. Поэтому при
+// npm 12 и новее архив собирает закреплённый npm PACK_NPM через npx (первый раз npx скачивает его из реестра).
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -24,6 +27,7 @@ const FIXED = new Set(['package.json', 'npm-shrinkwrap.json', 'LICENSE', 'THIRD-
 // README пакета – один файл на двух языках (английский, затем русский): npm показывает на странице пакета README
 // из корня, и второй README в корне (README.ru.md в dev38) он выбрал вместо английского
 const GENERATED = { 'README.md': 'npm/README.md', 'npm/build.json': null };
+const PACK_NPM = '11.21.3';
 const RULES = [
   /^npm\/lib\/[^/]+\.js$/,
   /^app\/(?:[^/]+\/)*[^/]+\.py$/,
@@ -101,6 +105,19 @@ function buildTime() {
   return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** Команда сборки архива для версии npm из PATH: npm 12 и новее – через закреплённый npm (см. начало файла). */
+export function packCommand(version, staging) {
+  const args = ['pack', '--json', '--pack-destination', staging];
+  return Number(version.split('.')[0]) >= 12 ? ['npx', '--yes', `npm@${PACK_NPM}`, ...args] : ['npm', ...args];
+}
+
+/** npm и npx: на Windows это сценарии .cmd, их запускает только оболочка – одна строка с путями в кавычках. */
+function tool([file, ...args], cwd) {
+  return process.platform === 'win32'
+    ? spawnSync([file, ...args.map((a) => (/^[\w@.=-]+$/.test(a) ? a : `"${a}"`))].join(' '), { cwd, encoding: 'utf8', shell: true })
+    : spawnSync(file, args, { cwd, encoding: 'utf8' });
+}
+
 function pack(argv) {
   const at = (flag) => { const i = argv.indexOf(flag); return i >= 0 ? argv[i + 1] : ''; };
   const commit = at('--commit');
@@ -155,14 +172,13 @@ function pack(argv) {
   fs.writeFileSync(path.join(pkgDir, 'npm', 'build.json'), `${JSON.stringify({ commit: head, dirty, time: buildTime() }, null, 1)}\n`);
   const staging = path.join(work, 'out');
   fs.mkdirSync(staging);
-  // npm на Windows – сценарий npm.cmd, его запускает только оболочка: одна строка с путём в кавычках
-  const packed = process.platform === 'win32'
-    ? spawnSync(`npm pack --json --pack-destination "${staging}"`, { cwd: pkgDir, encoding: 'utf8', shell: true })
-    : spawnSync('npm', ['pack', '--json', '--pack-destination', staging], { cwd: pkgDir, encoding: 'utf8' });
-  if (packed.status !== 0) throw new Error(`npm pack: ${packed.stderr}`);
-  // npm до 11 отдаёт массив, npm 12 – объект по имени пакета
-  const report = JSON.parse(packed.stdout);
-  const name = (Array.isArray(report) ? report[0] : Object.values(report)[0]).filename;
+  const shown = tool(['npm', '--version'], pkgDir);
+  const version = String(shown.stdout || '').trim();
+  if (shown.status !== 0 || !/^\d+\./.test(version)) throw new Error(`npm --version: ${shown.stderr || version || shown.error}`);
+  const command = packCommand(version, staging);
+  const packed = tool(command, pkgDir);
+  if (packed.status !== 0) throw new Error(`${command.slice(0, 3).join(' ')}: ${packed.stderr || packed.error}`);
+  const name = JSON.parse(packed.stdout)[0].filename; // собирает всегда npm до 12: отчёт – массив
   const built = path.join(staging, name);
   // окружение разработки репозитория, а в чистом клоне без него – Python из PATH (страж – только стандартная библиотека)
   const venvPython = process.platform === 'win32' ? path.join(ROOT, '.venv', 'Scripts', 'python.exe') : path.join(ROOT, '.venv', 'bin', 'python');
@@ -183,16 +199,20 @@ function pack(argv) {
   console.log(`Пакет: ${tgz} (коммит ${head}${dirty ? ', дерево индекса с правками' : ''})`);
 }
 
-const [command, ...rest] = process.argv.slice(2);
-try {
-  if (command === 'manifest') writeManifest();
-  else if (command === 'check') process.exitCode = check();
-  else if (command === 'pack') pack(rest);
-  else {
-    console.error('node npm/pack.mjs manifest | check | pack [--commit REV] [--out ПАПКА]');
-    process.exitCode = 2;
+function main() {
+  const [command, ...rest] = process.argv.slice(2);
+  try {
+    if (command === 'manifest') writeManifest();
+    else if (command === 'check') process.exitCode = check();
+    else if (command === 'pack') pack(rest);
+    else {
+      console.error('node npm/pack.mjs manifest | check | pack [--commit REV] [--out ПАПКА]');
+      process.exitCode = 2;
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
   }
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
 }
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) main();

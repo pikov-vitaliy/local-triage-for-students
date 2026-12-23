@@ -158,20 +158,27 @@ _LINE_BREAK = re.compile(r"\r\n|[\r\n]")
 _BLANKS = re.compile(r"[ \t\f\v]")
 _CONTROL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f]")
 
-TYPE_NAMES = {"str": "строка", "text": "текст по существу", "int": "целое число", "number": "число",
-              "percent": "целое число от 0 до 100", "bool": "true или false", "list[str]": "список строк",
-              "list[int]": "список номеров строк",
-              "list[quote]": "список объектов {\"line\": номер строки, \"code\": фрагмент строки}"}
+# Текст уходит модели и в ошибку «не по формату» по-русски; перевод – при показе ошибки. «строка» в каталоге – номер
+# строки кода, поэтому у типа str своя фраза в SHOWN_TEXTS
+TYPE_NAMES = {"str": "строка", "text": i18n.N_("текст по существу"), "int": i18n.N_("целое число"),
+              "number": i18n.N_("число"), "percent": i18n.N_("целое число от 0 до 100"),
+              "bool": i18n.N_("true или false"), "list[str]": i18n.N_("список строк"),
+              "list[int]": i18n.N_("список номеров строк"),
+              "list[quote]": i18n.N_("список объектов {\"line\": номер строки, \"code\": фрагмент строки}")}
 _MEANINGFUL = re.compile(r"\w")  # текст по существу: хоть одна буква или цифра, а не пустая строка или прочерк
 
 
 class LlmError(Exception):
     """Сбой обращения к модели. Текст – по-русски и без кода находки: его можно показать в интерфейсе.
 
+    not_sent – запрос, на котором сорвалось обращение, не ушёл: отказ до передачи байтов. Прежние запросы обращения, если
+    они были (sent), получили ответ – иначе дальше них дело не пошло бы, поэтому исход известен (ADR-0113, п. 6).
     status – код HTTP ответа сервера (если был), detail – исходный текст ошибки от сервера одной строкой (до
     DETAIL_MAX знаков; в сам текст исключения он попадает, только если своего описания ошибки нет), stats – замеры
     сделанных попыток (LlmStats) или None, raw – начало последнего ответа модели (для разбора, не для показа всем).
     """
+
+    not_sent = False
 
     def __init__(self, message: str, *, status: int | None = None, detail: str = "",
                  stats: LlmStats | None = None, raw: str = "", reason: str | None = None) -> None:
@@ -184,8 +191,11 @@ class LlmError(Exception):
         # «bad_tool», «unsupported_block», «length», «bad_format», «finish_error» – ответ получен и разобран,
         # результат известен, повтор обычный
         self.reason = reason
-        # передача байтов запроса началась до сбоя: исход для сервера неизвестен (app/llm_http.py, К11 плана 0.9.13)
+        # серверу ушёл хоть один запрос обращения (app/llm_http.py, К11 плана 0.9.13): без ответа его исход неизвестен
         self.sent = False
+        # статус HTTP последнего ответа, полученного в этом обращении (app/llm_http.py, track_sent): у отказа до отправки
+        # повтора своего статуса нет, а показать, что ответил сервер, надо. None – ответа не было
+        self.answered: int | None = None
         # сколько секунд сервер просит подождать перед повтором (заголовок Retry-After ответа 429 или 503), None – не просил
         self.retry_after: float | None = None
         # код ошибки из тела ответа своего сервера API чат-завершений (error.code, error.type или code верхнего уровня,
@@ -203,11 +213,15 @@ class ResolveError(LlmError):
     """Имя сервера не разрешилось службой имён (DNS) – ни один байт запроса не ушёл, исход известен: запрос не
     отправлен и не оплачен, повтор безопасен (ADR-0113). sent всегда False, status и reason – None."""
 
+    not_sent = True
+
 
 class SendNotAllowed(LlmError):
     """Перед отправкой выяснилось, что запрос к этому серверу не допускается (ADR-0102): профиль выключен, адрес сервера
     не подтверждён, ключ профиля не задан или задан для другого адреса. Запрос не отправлен, прогон встаёт на паузу.
     note – что делать оператору (текст паузы прогона); пусто – общий текст о профиле."""
+
+    not_sent = True
 
     def __init__(self, message: str, *, note: str = "", stats: LlmStats | None = None) -> None:
         super().__init__(message, stats=stats)
@@ -233,8 +247,8 @@ def outcome_unknown(error: Exception) -> bool:
     """Исход обращения неизвестен (К11): байты запроса ушли (LlmError.sent), а статуса сервера нет или он от
     посредника (502/504) – запрос мог быть принят и оплачен. Ошибка без статуса, но с известной причиной
     (LlmError.reason – ответ получен и разобран, ADR-0106) исходом неизвестным не считается. Повторной отправки
-    неизвестного запроса нет ни на каком пути."""
-    if not bool(getattr(error, "sent", False)):
+    неизвестного запроса нет ни на каком пути. Отказ до отправки повтора (LlmError.not_sent) – исход известный."""
+    if not getattr(error, "sent", False) or getattr(error, "not_sent", False):
         return False
     status = getattr(error, "status", None)
     if status is None:
@@ -420,9 +434,16 @@ def extract_json_object(text: Any) -> dict[str, Any] | None:
     return found[0] if found else None
 
 
-AMBIGUOUS = "в ответе несколько объектов JSON с ключами ответа – нужен ровно один"
-BROKEN = "объект JSON в ответе не разобран: проверь кавычки, запятые и скобки"
-TOO_MANY = "в ответе слишком много объектов JSON или фигурных скобок – нужен ровно один объект ответа"
+AMBIGUOUS = i18n.N_("в ответе несколько объектов JSON с ключами ответа – нужен ровно один")
+BROKEN = i18n.N_("объект JSON в ответе не разобран: проверь кавычки, запятые и скобки")
+TOO_MANY = i18n.N_("в ответе слишком много объектов JSON или фигурных скобок – нужен ровно один объект ответа")
+# замечания к ответу модели (extract_answer, check_answer и клиенты) – части ошибки «не по формату»
+SHOWN_TEXTS = (
+    AMBIGUOUS, BROKEN, TOO_MANY,
+    i18n.N_("нет ключа «{key}»"), i18n.N_("«{key}»: значение не из списка ({allowed})"),
+    i18n.N_("«{key}»: пусто – нужен текст по существу"),
+    i18n.N_("«{key}»: нужен тип «{kind}»"), i18n.N_("«{key}»: нужен тип «строка»"),
+)
 
 
 _JSON_STRING = re.compile(r'"(?:\\.|[^"\\\n])*"')
@@ -804,6 +825,11 @@ def prompt_fits(messages: Iterable[Mapping[str, Any]], options: Mapping[str, Any
     return budget is None or (size or _tokens)(messages) <= budget
 
 
+# узнаётся при показе на языке интерфейса (llm_ollama.SHOWN_TEXTS, run_errors.shown_error)
+PROMPT_TOO_LONG = i18n.N_("Промпт (до {estimate} токенов) не помещается в окно контекста модели ({window} токенов) вместе с "
+                          "ответом. Уменьшите фрагмент кода или увеличьте окно контекста (MODEL_NUM_CTX).")
+
+
 def _check_prompt_size(messages: list[dict[str, Any]], opts: Mapping[str, Any]) -> None:
     """Промпт должен помещаться в окно контекста вместе с ответом, иначе Ollama обрежет его начало вместе
     с системным сообщением. Длина в токенах оценивается сверху (estimate_tokens); здесь – по всему окну без запаса:
@@ -814,9 +840,7 @@ def _check_prompt_size(messages: list[dict[str, Any]], opts: Mapping[str, Any]) 
         return
     estimate = _tokens(messages)
     if estimate > budget:
-        raise LlmError(f"Промпт (до {estimate} токенов) не помещается в окно контекста модели "
-                       f"({_count(opts.get('num_ctx'))} токенов) вместе с ответом. Уменьшите фрагмент кода "
-                       "или увеличьте окно контекста (MODEL_NUM_CTX).")
+        raise LlmError(PROMPT_TOO_LONG.format(estimate=estimate, window=_count(opts.get("num_ctx"))))
 
 def _retry_messages(messages: list[dict[str, Any]], content: str, retry_text: str,
                     opts: Mapping[str, Any], *, echo: bool = False) -> list[dict[str, Any]]:

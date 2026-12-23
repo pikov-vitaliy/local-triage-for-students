@@ -379,10 +379,12 @@ class PostgresStore:
             return False
 
     def _get(self, timeout: float | None = None) -> psycopg.Connection:
+        """timeout – предел ожидания (/healthz, опрос задач): занята база или недоступна, тогда не выясняется. Новое
+        подключение может длиться дольше: connect_timeout не действует на поиск имени сервера."""
         try:
             return self._pool.getconn(timeout=timeout if timeout is not None else max(float(self._lock_timeout()), 0.05))
         except PoolTimeout as e:
-            if not self._server_answers():
+            if timeout is None and not self._server_answers():
                 raise DatabaseUnavailable(DOWN_TEXT) from e
             raise DatabaseBusy(BUSY_TEXT) from e
         except PoolClosed as e:

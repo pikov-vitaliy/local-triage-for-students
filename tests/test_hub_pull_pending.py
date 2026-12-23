@@ -13,6 +13,7 @@ import pytest
 
 from app import hub_pull as pull, hub_sync as sync, hub_sync_compare as compare
 from app.db import dumps, loads
+from speed import first_within
 from test_hub_pull import PullHub, accept, read, run, store, HUB  # noqa: F401
 from test_hub_sync_analyst import defect_store
 from test_hub_sync_analyst import seed_performance
@@ -265,6 +266,7 @@ def measure_page(web, pid, rid, label):
     return result
 
 
+@pytest.mark.timing
 def test_result_page_after_accepting_1810_objects(web):
     db = web.app.state.db
     pid = db.create_project("Демо объёма применения")
@@ -272,12 +274,11 @@ def test_result_page_after_accepting_1810_objects(web):
     rid = seed_volume(db, pid)
     measure_page(web, pid, rid, "before-apply")
     assert accept(db, rid)["count"] == 1810
-    first = measure_page(web, pid, rid, "after-apply-first")
-    again = measure_page(web, pid, rid, "after-apply-repeat")
-    assert max(first["sql"], again["sql"]) < 120
-    assert max(first["seconds"], again["seconds"]) < 3
-    assert max(first["bytes"], again["bytes"]) < 200_000
-    assert max(first["large_json"], again["large_json"]) <= 50
+
+    # первое открытие сверяет ожидания и пишет в базу, при повторе этой работы нет: каждое открытие измеряется один раз
+    for label in ("after-apply-first", "after-apply-repeat"):
+        page = first_within(3, lambda label=label: measure_page(web, pid, rid, label))
+        assert page["sql"] < 120 and page["bytes"] < 200_000 and page["large_json"] <= 50, page
 
 
 def test_operator_defect_decision_after_accept_is_not_pending_while_hub_has_no_decision(store):

@@ -67,7 +67,7 @@
  "Текст не скопирован: сервер не подтвердил копирование. Обновите страницу.": "Text not copied: the server did not confirm the copy. Refresh the page.",
  "проверено": "reviewed",
  "Пришёл новый ответ агента: обновите карточку и сверьте решение с ним.": "A new agent answer has arrived: refresh the card and check your decision against it.",
- "Не скопировано в буфер: текст выделен – нажмите Ctrl+C, затем «Скопировал вручную»": "Not copied to the clipboard: the text is selected - press Ctrl+C, then \"Copied manually\"",
+ "Не скопировано в буфер: текст выделен – нажмите Ctrl+C, затем «Скопировал вручную»": "Not copied to the clipboard: the text is selected - press Ctrl+C, then \"I copied it manually\"",
  "Решение сохранено и для находок: {ids}.": "The decision was also saved for findings: {ids}.",
  "Решение сохранено, комментарий скопирован – вставьте его при смене статуса на «{status}» в Hub": "Decision saved, comment copied - paste it when you change the status to \"{status}\" in Hub",
  "Решение сохранено, короткий текст скопирован – вставьте его в комментарий к смене статуса в Hub": "Decision saved, short text copied - paste it into the status change comment in Hub",
@@ -125,7 +125,7 @@
  "пропущено {n}": "skipped {n}",
  "ошибок {n}": "errors {n}",
  "на паузе": "paused",
- "оценка после трёх ответов": "estimate after three answers",
+ "оценка после нескольких ответов": "estimate after a few answers",
  "Остановка после текущей находки…": "Stopping after the current finding…",
  "Пауза после текущей находки…": "Pausing after the current finding…",
  "замеры неполные: {stats}": "incomplete measurements: {stats}",
@@ -212,5 +212,18 @@
  "без изменений {n}": "unchanged {n}",
  "не получено {n}": "not fetched {n}",
  "результат неизвестен {n}": "result unknown {n}",
- "открыть ход получения": "open fetch progress"
+ "открыть ход получения": "open fetch progress",
+ "осталось ~{time}": "~{time} left",
+ "Прогон №{id}: {state}": "Run #{id}: {state}",
+ "Скрыть итог": "Hide the result",
+ "идёт {time}": "running for {time}",
+ "обычно около {time} у этой модели": "usually about {time} for this model",
+ "нет свежих данных: состояние разбора неизвестно": "no fresh data: the triage state is unknown",
+ "Задачи": "Tasks",
+ "Идёт задач: {n}.": "Tasks in progress: {n}.",
+ "Сейчас ничего не идёт.": "Nothing is running now.",
+ "Не удалось прочитать: {titles}.": "Could not read: {titles}.",
+ "Нет связи с приложением: сколько задач идёт, неизвестно.": "No connection to the application: the number of running tasks is unknown.",
+
+ "Не сохранено: выберите решение в этой панели": "Not saved: choose a decision in this panel"
 }

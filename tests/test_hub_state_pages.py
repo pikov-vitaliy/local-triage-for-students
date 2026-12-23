@@ -5,9 +5,12 @@ import json
 import re
 import time
 
+import pytest
+
 from app import hub_state, hub_sync as sync, hub_sync_compare as compare
 from app.db import dumps
 from db_support import record_queries
+from speed import within
 from test_hub_pull import PullHub, accept, read
 from test_hub_status_routes import HUB, decide, project, sast, sca, send
 from test_sync_golden_path import LiveHub, drain, synced, synchronize
@@ -170,18 +173,25 @@ def measure(web, url):
     return result
 
 
+@pytest.mark.timing
 def test_pages_with_hub_state_on_1800_findings(web):
     db, pid, rid = seed_large(web)
+    # статистика таблиц – сразу, как в других замерах: пока её не собрал автоматический ANALYZE, обзор проекта строит план вслепую
+    # (3,4 с вместо 0,9 с), и итог зависел от того, успел ли он за время подготовки данных
+    with db._tx() as c:
+        c.execute("ANALYZE")
     assert db._scalar("SELECT COUNT(*) FROM hub_sync_pending WHERE project_id=? AND state='saved'", (pid,)) == 50
     fid = db._one("SELECT id FROM findings WHERE project_id=? AND hub_id='60'", (pid,))["id"]
     pages = [f"/projects/{pid}/findings", f"/projects/{pid}/findings?hubsync=unsent",
              f"/projects/{pid}/findings?hubsync=unsent&page=2", f"/projects/{pid}/findings?hubsync=differs",
              f"/projects/{pid}/findings/{fid}", f"/projects/{pid}"]
-    results = [measure(web, url) for url in pages]
-    for r in results:
-        assert r["seconds"] < 3, r
+
+    def opened(url):
+        r = measure(web, url)
         if "/findings/" not in r["url"]:
             assert r["sql"] < 120, r  # страницы проекта (план п. 2.3)
+    for url in pages:
+        within(3, lambda url=url: opened(url))
     # карточка считает одну находку, а не проект (план п. 2.3): запросов состояния – столько же, сколько у маленького
     # проекта, сама карточка без состояния делала их и раньше
     queries = []

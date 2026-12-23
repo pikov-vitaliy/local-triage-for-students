@@ -173,13 +173,13 @@
         <td data-label="{{ _("Состояние") }}"><span class="badge badge-{{ 'ok' if item.status == 'ok' else 'warn' }}">{{ item.status_label }}</span></td>
         <td data-label="{{ _("Полнота") }}">{{ _("полная") if item.complete else _("неполная") }}</td>
         <td data-label="{{ _("Ссылки находок") }}">{{ source_refs(item.source_refs) }}</td>
-        <td data-label="{{ _("Комментарий") }}">{{ item.note or "–" }}</td>
+        <td data-label="{{ _("Комментарий") }}">{{ item.note|coverage_note or "–" }}</td>
       </tr>{% endfor %}</tbody>
     </table>
   </div>
   <h3 class="section-title">{{ _("Ошибки и ограничения источников") }}</h3>
   {% set problems = namespace(count=0) %}
-  <ul class="component-source-list">{% for item in coverage %}{% if item.status != "ok" or not item.complete %}{% set problems.count = problems.count + 1 %}<li><strong>{{ item.source }}</strong>: {{ item.status_label }}{% if not item.complete %} · {{ _("охват неполный") }}{% endif %}{% if item.note %} – {{ item.note }}{% endif %}</li>{% endif %}{% endfor %}</ul>
+  <ul class="component-source-list">{% for item in coverage %}{% if item.status != "ok" or not item.complete %}{% set problems.count = problems.count + 1 %}<li><strong>{{ item.source }}</strong>: {{ item.status_label }}{% if not item.complete %} · {{ _("охват неполный") }}{% endif %}{% if item.note %} – {{ item.note|coverage_note }}{% endif %}</li>{% endif %}{% endfor %}</ul>
   {% if not problems.count %}<p class="muted">{{ _("Ошибок и ограничений источников не объявлено.") }}</p>{% endif %}
   {% endif %}
 </section>
@@ -218,7 +218,7 @@
     <dt>{{ _("Источник") }}</dt><dd id="research-source">{% if research.source.kind == "provider" %}{{ research.source.label }}, {{ _("модель") }} <span class="mono">{{ research.source.model }}</span>, {{ research.source.date }}; {{ research.source.search }}{% else %}{{ research.source.label }}{% endif %}</dd>
     <dt>{{ _("Загружено") }}</dt><dd>{{ research.imported_at }}</dd>
     <dt>{{ _("Валидатор") }}</dt><dd><span class="mono">{{ research.validator_version }}</span></dd>
-    <dt>{{ _("Задание") }}</dt><dd><span class="mono break">{{ research.task_id }}</span> · {{ labels.task_state.get(research.task_state, research.task_state) }}</dd>
+    <dt>{{ _("Задание") }}</dt><dd>{% if research.task_id %}<span class="mono break">{{ research.task_id }}</span> · {{ labels.task_state.get(research.task_state, research.task_state) }}{% else %}{{ _("в текущее задание не входит") }}{% endif %}</dd>
     <dt>{{ _("Отпечаток ответа") }}</dt><dd><span class="mono break">{{ research.answer_sig }}</span></dd>
   </dl></details>{% endif %}
 </section>

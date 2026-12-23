@@ -7,20 +7,18 @@
  * раскрытый путь на момент привязки: перенацеленная ссылка (junction, symlink) не выдаёт чужую папку за прежнюю.
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
-const { canonical } = require('./paths');
+const { contentOf } = require('./fsx');
+const { canonical, refusal } = require('./paths');
 const { readJson } = require('./stand');
+const { t } = require('./lang');
 
 const FILE = 'local-triage.code-dir';
 
+/** Привязка из каталога кластера; файла нет или он пуст – null; не прочитан – отказ. */
 function readBinding(dir) {
-  try {
-    const [given, real] = fs.readFileSync(path.join(dir, FILE), 'utf8').split(/\r?\n/).map((line) => line.trim());
-    return given ? { path: given, real: real || '' } : null;
-  } catch {
-    return null;
-  }
+  const [given, real] = (contentOf(path.join(dir, FILE)) || '').split(/\r?\n/).map((line) => line.trim());
+  return given ? { path: given, real: real || '' } : null;
 }
 
 /** Где может лежать кластер этой служебной папки, по порядку таблицы раздела 3.4. */
@@ -42,13 +40,13 @@ function fromCluster(home) {
   return null;
 }
 
-function fromStand(home) {
-  const s = readJson(path.join(home, 'stand.json'));
+function fromStand(s) {
   return s && s.code_dir ? { path: String(s.code_dir), real: String(s.code_dir_real || '') } : null;
 }
 
-function current(home) {
-  return fromCluster(home) || fromStand(home);
+/** saved – содержимое stand.json (null – его нет), если оно уже прочитано: второй раз файл не читается. */
+function current(home, saved) {
+  return fromCluster(home) || fromStand(saved === undefined ? readJson(path.join(home, 'stand.json')) : saved);
 }
 
 /** Та же папка: по раскрытому пути привязки, если он записан, иначе по раскрытию записанного пути сейчас. */
@@ -57,9 +55,23 @@ function matches(binding, codeDir) {
   return binding.real ? binding.real === now : canonical(binding.path) === now;
 }
 
+/** Отказ: база привязана (bound) к другой папке кода, чем codeDir; привязки нет или папка та же – null. */
+function mismatch(bound, codeDir) {
+  if (!bound || matches(bound, codeDir)) return null;
+  if (canonical(bound.path) === canonical(codeDir) && bound.real && bound.real !== canonical(codeDir)) {
+    return refusal(t(`Папка кода ${codeDir} теперь указывает на ${canonical(codeDir)}, а база привязана к ${bound.real}.`,
+      `The code folder ${codeDir} now points to ${canonical(codeDir)}, but the database is bound to ${bound.real}.`),
+    t('Верните ссылку на прежнюю папку или запустите стенд с --code-dir прежней папки.', 'Point the link back to the previous folder or start the stand with --code-dir set to the previous folder.'));
+  }
+  return refusal(t(`Папка кода этой базы – ${bound.path}. Сменить её нельзя: проекты стенда ссылаются на неё.`,
+    `The code folder of this database is ${bound.path}. It cannot be changed: the stand projects refer to it.`),
+  t(`Запустите стенд с этой папкой (npx local-triage --code-dir "${bound.path}"); другая папка кода – это другой стенд (ключ --home).`,
+    `Start the stand with this folder (npx local-triage --code-dir "${bound.path}"); another code folder means another stand (--home).`));
+}
+
 /** Текст привязки: путь, как его задал оператор, и физический путь – тот, что получил Python (real, если передан). */
 function fileText(codeDir, real = '') {
   return `${codeDir}\n${real ? canonical(real) : canonical(codeDir)}\n`;
 }
 
-module.exports = { FILE, readBinding, clusterPlaces, fromCluster, fromStand, current, matches, fileText };
+module.exports = { FILE, readBinding, clusterPlaces, fromCluster, fromStand, current, matches, mismatch, fileText };

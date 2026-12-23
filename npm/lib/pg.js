@@ -9,7 +9,8 @@ const path = require('node:path');
 const fsx = require('./fsx');
 const { spawnSync } = require('node:child_process');
 
-const { StandError } = require('./paths');
+const { StandError, readFailure, refusal, rightsCommand } = require('./paths');
+const { ownerOf } = fsx;
 const { t } = require('./lang');
 
 const PG_MAJOR = '17';
@@ -26,6 +27,7 @@ const CLUSTER_FILES = ['PG_VERSION', path.join('global', 'pg_control'), 'postgre
 const CONF_NAME = 'local-triage.conf';
 const INCLUDE_LINE = `include_if_exists = '${CONF_NAME}'`;
 const LOG_KEEP_DAYS = 14;
+const LINKS = 'pg-symlinks.json';
 
 function platformPackage(platform = process.platform, arch = process.arch) {
   if (platform === 'win32' && arch === 'arm64') {
@@ -36,27 +38,49 @@ function platformPackage(platform = process.platform, arch = process.arch) {
   return name;
 }
 
+/** Что сделать с закрытым пакетом, когда команды для этого нет. */
+const openPackage = () => t('Верните себе право на чтение файлов этого пакета.', 'Restore your permission to read the files of this package.');
+
 /** Папка native платформенного пакета – ищется от папки пакета стенда (в кэше npx – рядом с ним). */
 function nativeDir(packageDir, platform = process.platform, arch = process.arch) {
   const name = platformPackage(platform, arch);
+  let problem = null; // что помешало прочитать ближайший пакет: «закрыт» и «повреждён» – не «не скачался»
   // package.json пакета закрыт полем exports, поэтому не require.resolve, а обход node_modules вверх от папки пакета:
   // в кэше npx платформенный пакет лежит рядом с самим стендом
   for (let dir = path.resolve(packageDir); ; dir = path.dirname(dir)) {
     const pkgDir = path.join(dir, 'node_modules', ...name.split('/'));
     const native = path.join(pkgDir, 'native');
-    let found = '';
-    try { found = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).version || ''; } catch { found = ''; }
-    // только закреплённая версия: пакет другой версии выше по дереву не подменяет PostgreSQL стенда (ревью круга 9)
-    if (found === PACKAGE_VERSION && fs.existsSync(path.join(native, 'bin'))) return native;
+    let file = path.join(pkgDir, 'package.json');
+    try {
+      const { version } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      // только закреплённая версия: пакет другой версии выше по дереву не подменяет PostgreSQL стенда (ревью круга 9)
+      if (version === PACKAGE_VERSION) {
+        // копируется вся папка, от native: закрытая для перечисления остановит копирование, даже если bin открыта
+        for (file of [native, path.join(native, 'bin')]) if (fs.statSync(file)) fs.readdirSync(file);
+        return native;
+      }
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes(error.code)) problem = problem || { file, code: error.code || '', at: pkgDir };
+    }
     if (path.dirname(dir) === dir) break;
   }
   // npm cache clean дерево npx не трогает; удалить можно только дерево npx, а не проект пользователя (ревью круга 8)
   // путь для удаления не подсказывается: вычисленная папка может оказаться проектом студента (ревью кругов 8–10)
-  throw new StandError(t(`Не найден пакет ${name}: установка npm неполная (платформенный пакет не скачался). Запуск через ` +
-    'npx: очистите кэш npx командой npm cache npx rm --force (npm 11) и запустите стенд снова. Из клона или проекта: ' +
-    'npm install без --omit=optional.', `Package ${name} not found: the npm installation is incomplete (the platform package was not downloaded). When running via ` +
-    'npx: clear the npx cache with npm cache npx rm --force (npm 11) and start the stand again. From a clone or project: ' +
-    'npm install without --omit=optional.'));
+  const again = t('Запуск через npx: очистите кэш npx командой npm cache npx rm --force (npm 11) и запустите стенд снова. Из ' +
+    'клона или проекта: npm install без --omit=optional.', 'When running via npx: clear the npx cache with npm cache npx rm --force (npm 11) and start the stand again. From a ' +
+    'clone or project: npm install without --omit=optional.');
+  if (problem && problem.code) {
+    const shut = ['EACCES', 'EPERM'].includes(problem.code);
+    const what = t(`Пакет ${name} не читается: ${problem.file} (${problem.code})`, `Package ${name} cannot be read: ${problem.file} (${problem.code})`);
+    // команду обещаем, только если --doctor её покажет: на Windows её нет
+    const open = shut && (rightsCommand(problem.at, 'EACCES', ownerOf(problem.at)) ? t('Верните себе права на папку пакета: npx local-triage --doctor покажет команду.',
+      'Restore your permissions on the package folder: npx local-triage --doctor shows the command.') : openPackage());
+    const fix = open || again;
+    throw Object.assign(new StandError(`${what}. ${fix}`), { what, fix, code: problem.code, at: shut ? problem.at : '' });
+  }
+  const why = problem ? t(`файл ${problem.file} повреждён`, `damaged file ${problem.file}`) : t('платформенный пакет не скачался', 'the platform package was not downloaded');
+  const what = t(`Не найден пакет ${name}: установка npm неполная (${why})`, `Package ${name} not found: the npm installation is incomplete (${why})`);
+  throw Object.assign(new StandError(`${what}. ${again}`), { what, fix: again });
 }
 
 function exe(binDir, name, platform = process.platform) {
@@ -88,14 +112,53 @@ function stopArgs(dataDir, mode = 'fast') {
 
 // ---------------------------------------------------------------- бинарники
 
+/** Ссылки, которые установка создаст в копии программ, – для установки и для --doctor: {list: [{source, target}], code}, пути –
+ * от папки native. Файла нет – ссылок нет; list: null – описание не прочитано (code) или повреждено (code пуст). Из записей
+ * с одной целью действует последняя: каждая следующая заменяет прежнюю. */
+function packageLinks(native) {
+  const strip = (p) => path.normalize(p.replace(/^native[\\/]/, ''));
+  let text;
+  try { text = fs.readFileSync(path.join(native, LINKS), 'utf8'); } catch (error) {
+    return error.code === 'ENOENT' ? { list: [], code: '' } : { list: null, code: error.code || String(error) };
+  }
+  try {
+    const last = new Map(JSON.parse(text).map((link) => [strip(link.target), strip(link.source)]));
+    return { list: [...last].map(([target, source]) => ({ target, source })), code: '' };
+  } catch { return { list: null, code: '' }; } // причина: разбор не удался – это и есть «повреждено»
+}
+
+/** Все файлы папки native (пути от неё) и папки, которые не перечислить: {files, shut: [[папка, код]]}. */
+function packageFiles(native) {
+  const [files, shut] = [[], []];
+  const walk = (rel) => {
+    let entries;
+    try { entries = fs.readdirSync(path.join(native, rel), { withFileTypes: true }); } catch (error) { shut.push([rel || '.', error.code || String(error)]); return; }
+    for (const entry of entries) {
+      if (entry.isDirectory()) walk(path.join(rel, entry.name)); else files.push(path.join(rel, entry.name));
+    }
+  };
+  walk('');
+  return { files, shut };
+}
+
+/** Отказ до копирования: что в пакете не прочитано. */
+function notCopied(file, code) {
+  return Object.assign(new StandError(t(`В пакете PostgreSQL не читается ${file} (${code}): программы не скопированы. `, `${file} in the PostgreSQL package cannot be read (${code}): the programs were not copied. `) +
+    (readFailure(code) || openPackage())), { code });
+}
+
 /**
  * Копия бинарников из платформенного пакета в pg/bin-17.12: во временную папку без разыменования ссылок, затем каждая
  * цель из pg-symlinks.json (Linux) пересоздаётся относительной ссылкой, затем атомарное переименование. Повторный
  * запуск поверх готовой папки ничего не меняет. Ответ – true, если папка создана этим вызовом.
  */
 /** Копия бинарников полная: каждый файл платформенного пакета (все вложенные папки: bin, lib, share…) есть в копии
- * (ревью кругов 4–5: без pg_ctl или share/postgres.bki стенд не поднимался, хотя пакет был цел). */
-function binariesComplete(source, binDir) {
+ * (ревью кругов 4–5: без pg_ctl или share/postgres.bki стенд не поднимался, хотя пакет был цел). exact – система, где копия
+ * не запустилась: содержимое сверяется всегда, а программы обязаны быть исполняемыми – новая копия ничего другого не даст. */
+function binariesComplete(source, binDir, { exact = '' } = {}) {
+  const links = packageLinks(source);
+  if (!links.list) return false; // какими должны быть ссылки, не установлено
+  const replaced = new Set(links.list.map((link) => link.target)); // на этих местах в копии ссылки, а не файлы пакета
   const walk = (rel) => {
     let entries;
     try { entries = fs.readdirSync(path.join(source, rel), { withFileTypes: true }); } catch { return false; }
@@ -103,7 +166,7 @@ function binariesComplete(source, binDir) {
       const child = rel ? path.join(rel, entry.name) : entry.name;
       if (entry.isDirectory()) {
         if (!walk(child)) return false;
-      } else {
+      } else if (!replaced.has(child)) {
         // файл на месте и того же размера (усечённый файл – не копия); ссылка – раскрывается
         let src;
         let dst;
@@ -111,7 +174,8 @@ function binariesComplete(source, binDir) {
         // размер и время изменения (копия сохраняет время источника, допуск 2 мс на округление файловой системы);
         // время разошлось – решает содержимое (ревью кругов 7–8)
         if (!dst.isFile() || dst.size !== src.size) return false;
-        if (Math.abs(dst.mtimeMs - src.mtimeMs) > 2) {
+        if (exact && exact !== 'win32' && rel === 'bin' && !(dst.mode & 0o100)) return false;
+        if (exact || Math.abs(dst.mtimeMs - src.mtimeMs) > 2) {
           try {
             if (!fs.readFileSync(path.join(binDir, child)).equals(fs.readFileSync(path.join(source, child)))) return false;
           } catch { return false; }
@@ -122,12 +186,9 @@ function binariesComplete(source, binDir) {
   };
   if (!fs.existsSync(path.join(source, 'bin')) || !walk('')) return false;
   // ссылки из pg-symlinks.json (Linux) создаются при копировании: каждая должна раскрываться в файл
-  let links = [];
-  try { links = JSON.parse(fs.readFileSync(path.join(source, 'pg-symlinks.json'), 'utf8')); } catch { links = []; }
-  for (const link of Array.isArray(links) ? links : []) {
-    const strip = (p) => String(p).replace(/^native[\\/]/, '');
-    const target = path.join(binDir, strip(link.target));
-    const expected = path.relative(path.dirname(target), path.join(binDir, strip(link.source)));
+  for (const link of links.list) {
+    const target = path.join(binDir, link.target);
+    const expected = path.relative(path.dirname(target), path.join(binDir, link.source));
     try {
       if (fs.readlinkSync(target) !== expected || !fs.statSync(target).isFile()) return false; // цель ссылки – та самая
     } catch { return false; }
@@ -157,30 +218,30 @@ function checkMajor(dir, required = false) {
 
 function installBinaries(source, binDir, platform = process.platform, { force = false } = {}) {
   if (!force && binariesComplete(source, binDir)) return false; // --reinstall – пересборка копии в любом случае
+  const links = packageLinks(source);
+  if (links.code) throw notCopied(path.join(source, LINKS), links.code);
+  if (!links.list) {
+    const file = path.join(source, LINKS);
+    throw new StandError(t(`Файл пакета PostgreSQL ${file} повреждён: программы не скопированы. Скачайте пакет стенда заново: npm cache npx rm --force`, `PostgreSQL package file ${file} is damaged: the programs were not copied. Download the stand package again: npm cache npx rm --force`));
+  }
+  // на закрытой папке cpSync из Node.js 24 обрывает весь процесс без сообщения, поэтому перечисление – до копирования
+  const [closed] = packageFiles(source).shut;
+  if (closed) throw notCopied(path.join(source, closed[0]), closed[1]);
   fs.mkdirSync(path.dirname(binDir), { recursive: true });
   fsx.removeLeftovers(path.dirname(binDir), path.basename(binDir)); // остатки прерванных копий с любым номером процесса
   const tmp = `${binDir}.tmp-${process.pid}`;
   fs.cpSync(source, tmp, { recursive: true, dereference: false, verbatimSymlinks: true, errorOnExist: false, preserveTimestamps: true });
-  let links = [];
-  try {
-    links = JSON.parse(fs.readFileSync(path.join(source, 'pg-symlinks.json'), 'utf8'));
-  } catch {
-    links = [];
-  }
-  for (const link of Array.isArray(links) ? links : []) {
-    // пути в pg-symlinks.json – от корня пакета: native/lib/… – их часть после native/ ложится в копию
-    const strip = (p) => String(p).replace(/^native[\\/]/, '');
-    const target = path.join(tmp, strip(link.target));
-    const sourcePath = path.join(tmp, strip(link.source));
+  for (const link of links.list) {
+    const target = path.join(tmp, link.target);
     fs.rmSync(target, { force: true });
-    fs.symlinkSync(path.relative(path.dirname(target), sourcePath), target);
+    fs.symlinkSync(path.relative(path.dirname(target), path.join(tmp, link.source)), target);
   }
   if (platform !== 'win32') {
     for (const name of fs.readdirSync(path.join(tmp, 'bin'))) fs.chmodSync(path.join(tmp, 'bin', name), 0o755);
   }
   // неполная прежняя папка – в сторону, новая – на место, прежняя удаляется последней
   const old = `${binDir}.old-${process.pid}`;
-  if (fs.existsSync(binDir)) fsx.renameSync(binDir, old);
+  if (fsx.present(binDir)) fsx.renameSync(binDir, old);
   try {
     fsx.renameSync(tmp, binDir);
   } catch (error) {
@@ -197,22 +258,20 @@ function installBinaries(source, binDir, platform = process.platform, { force = 
  * Пароль базы: до первого initdb – 24 случайных байта в base64url одной строкой (так его читает --pwfile – первая
  * строка файла, Д17), только для пользователя. Файл появляется сразу целым: временный файл и переименование. При
  * существующем кластере – прежний; кластер есть, а файла нет или он повреждён – отдельная ошибка. Кластера нет, а
- * файл повреждён (обрыв первой установки) – пароль создаётся заново.
+ * файл повреждён (обрыв первой установки) – пароль создаётся заново. Файл не прочитан – отказ: что в нём, не известно.
  */
 function ensurePassword(secretsDir, clusterExists) {
   const file = path.join(secretsDir, 'pg.pw');
-  if (fs.existsSync(file)) {
-    const value = fs.readFileSync(file, 'utf8').split(/\r?\n/)[0].trim();
-    if (/^[A-Za-z0-9_-]{16,}$/.test(value)) {
+  const value = storedPassword(file);
+  if (value !== null) {
+    if (value) {
       restrictToUser(file);
       return { file, password: value, created: false };
     }
-    if (clusterExists) throw new StandError(t(`Файл пароля базы ${file} повреждён, а кластер на месте: к базе не подключиться.`, `The database password file ${file} is damaged, but the cluster is in place: cannot connect to the database.`));
+    if (clusterExists) throw passwordLost(file, value);
     fs.rmSync(file, { force: true });
   } else if (clusterExists) {
-    throw new StandError(t(`Кластер базы на месте, а файла пароля ${file} нет: без него к базе не подключиться. Верните файл ` +
-      'из копии служебной папки или начните с новой базы ключом --new-database (прежняя база останется в pg/backups).', `The database cluster is in place, but the password file ${file} is missing: without it the database cannot be reached. ` +
-      'Restore the file from a copy of the stand home folder or start with a new database using --new-database (the previous database stays in pg/backups).'));
+    throw passwordLost(file, value);
   }
   fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
   restrictToUser(secretsDir);
@@ -221,13 +280,44 @@ function ensurePassword(secretsDir, clusterExists) {
   return { file, password, created: true };
 }
 
-/** Файл пароля читается: формат верен. Не бросает – для решения, можно ли начать заново. */
-function passwordReadable(secretsDir) {
-  try {
-    return /^[A-Za-z0-9_-]{16,}$/.test(fs.readFileSync(path.join(secretsDir, 'pg.pw'), 'utf8').split(/\r?\n/)[0].trim());
-  } catch {
-    return false;
+/** Отказ: база на месте, а пароля к ней нет (value – null) или его файл повреждён (''). */
+function passwordLost(file, value) {
+  const what = value === null
+    ? t(`Кластер базы на месте, а файла пароля ${file} нет: без него к базе не подключиться.`, `The database cluster is in place, but the password file ${file} is missing: without it the database cannot be reached.`)
+    : t(`Файл пароля базы ${file} повреждён, а кластер на месте: к базе не подключиться.`, `The database password file ${file} is damaged, but the cluster is in place: cannot connect to the database.`);
+  return refusal(what, t('Верните файл из копии служебной папки или начните с новой базы ключом --new-database (прежняя база останется в pg/backups).',
+    'Restore the file from a copy of the stand home folder or start with a new database using --new-database (the previous database stays in pg/backups).'));
+}
+
+/**
+ * Почему запуск откажет из-за файла пароля: ошибка с причиной или null. needed – база на месте и нужна: без неё пропавший и
+ * повреждённый файл запуск создаст заново. uid – пользователь стенда (-1 – Windows), got – уже прочитанный файл (fsx.readFile):
+ * второе чтение могло бы ответить иначе. Ничего не меняет; не прочитан – отказ.
+ */
+function passwordProblem(secretsDir, { needed, uid = -1, got }) {
+  const file = path.join(secretsDir, 'pg.pw');
+  const value = storedPassword(file, got);
+  if (!value) return needed ? passwordLost(file, value) : null;
+  const { stat } = fsx.look(file);
+  const foreign = uid >= 0 && stat && stat.uid !== uid && stat.mode & 0o077; // права чужого файла запуск не сузит
+  return foreign ? Object.assign(notRestricted(file, stat.mode), { file, code: 'EACCES', uid: stat.uid }) : null;
+}
+
+/** Пароль из файла: null – файла нет, '' – содержимое повреждено. Прочитать не удалось – отказ с причиной. */
+function storedPassword(file, got = fsx.readFile(file)) {
+  if (got.state === 'missing') return null;
+  if (got.state === 'denied') {
+    const command = rightsCommand(file, got.code, ownerOf(file));
+    throw Object.assign(refusal(t(`Файл пароля базы ${file} не читается (${got.code}): цел он или нет, не установлено.`, `Database password file ${file} cannot be read (${got.code}): whether it is intact is not known.`),
+      readFailure(got.code) || (command ? t(`Верните себе права на него: ${command}`, `Restore your permissions on it: ${command}`) : t('Верните себе право на его чтение.', 'Restore your permission to read it.'))), { file, code: got.code });
   }
+  const value = String(got.data).split(/\r?\n/)[0].trim();
+  return /^[A-Za-z0-9_-]{16,}$/.test(value) ? value : '';
+}
+
+/** Файл пароля есть и формат верен; не прочитан – отказ, а не «повреждён». */
+function passwordReadable(secretsDir) {
+  return Boolean(storedPassword(path.join(secretsDir, 'pg.pw')));
 }
 
 /**
@@ -236,13 +326,11 @@ function passwordReadable(secretsDir) {
  */
 function restrictToUser(target, platform = process.platform) {
   if (platform !== 'win32') {
-    try { fs.chmodSync(target, fs.statSync(target).isDirectory() ? 0o700 : 0o600); } catch { /* проверка ниже */ }
+    const seen = fsx.look(target);
+    if (seen.state === 'denied') throw fsx.unread(target, seen.code);
+    try { fs.chmodSync(target, seen.stat.isDirectory() ? 0o700 : 0o600); } catch { /* причина: права сверяются ниже */ }
     const mode = fs.statSync(target).mode;
-    if (mode & 0o077) {
-      throw new StandError(t(`Права ${target} не ограничить владельцем (сейчас ${(mode & 0o777).toString(8)}): файл принадлежит ` +
-        'другому пользователю? Исправьте владельца или права и запустите стенд снова.', `Cannot restrict ${target} to its owner (currently ${(mode & 0o777).toString(8)}): does the file belong to ` +
-        'another user? Fix the owner or permissions and start the stand again.'));
-    }
+    if (mode & 0o077) throw notRestricted(target, mode);
     return;
   }
   // точный список доступа: защищён от наследования и содержит только текущего пользователя (ревью, круг 2)
@@ -268,18 +356,41 @@ function restrictToUser(target, platform = process.platform) {
   }
 }
 
+function notRestricted(target, mode) {
+  return new StandError(t(`Права ${target} не ограничить владельцем (сейчас ${(mode & 0o777).toString(8)}): файл принадлежит ` +
+    'другому пользователю? Исправьте владельца или права и запустите стенд снова.', `Cannot restrict ${target} to its owner (currently ${(mode & 0o777).toString(8)}): does the file belong to ` +
+    'another user? Fix the owner or permissions and start the stand again.'));
+}
+
+/** Файл базы не прочитан – закрыт или сбой диска: это не повреждение, и советовать новую базу нельзя. */
+function unreadable(file, code) {
+  return fsx.unread(file, code, t(`Файл базы ${file} не читается (${code}): база цела или нет, не установлено. `, `Database file ${file} cannot be read (${code}): whether the database is intact is not known. `));
+}
+
+/** Папка или файл есть; «нет» – только когда система так и ответила, иначе отказ с причиной: недоступная база – не пропавшая. */
+function present(target) {
+  const seen = fsx.look(target);
+  if (seen.state === 'denied') throw unreadable(target, seen.code);
+  return seen.state === 'ok';
+}
+
 /** Каталог кластера пригоден: все обязательные файлы есть, мажорная версия совпадает с бинарниками. */
 function checkCluster(dataDir) {
-  // обязательные файлы – обычные файлы, читаются; pg_control – не короче своей структуры (296 байт): обнулённая или
-  // усечённая копия не ставится на место рабочей базы (ревью круга 7)
+  // обязательные файлы – обычные файлы, читаются целиком; pg_control – не короче своей структуры (296 байт): обнулённая
+  // или усечённая копия не ставится на место рабочей базы (ревью круга 7)
+  let major = '';
   const bad = CLUSTER_FILES.filter((name) => {
+    const file = path.join(dataDir, name);
     try {
-      const st = fs.statSync(path.join(dataDir, name));
-      if (!st.isFile()) return true;
-      fs.closeSync(fs.openSync(path.join(dataDir, name), 'r'));
-      return name === path.join('global', 'pg_control') && st.size < 296;
-    } catch {
-      return true;
+      if (!fs.statSync(file).isFile()) return true;
+      const fd = fs.openSync(file, 'r');
+      let data;
+      try { data = fs.readFileSync(fd); } finally { fs.closeSync(fd); }
+      if (name === 'PG_VERSION') major = data.toString('utf8').trim();
+      return name === path.join('global', 'pg_control') && data.length < 296;
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return true; // файла нет: на месте папки – другой файл
+      throw unreadable(file, error.code || String(error));
     }
   });
   if (bad.length) {
@@ -287,7 +398,6 @@ function checkCluster(dataDir) {
       'перенесите его в сторону и запустите стенд с ключом --new-database.', `Database directory ${dataDir} is incomplete or damaged (${bad.join(', ')}). It is not deleted automatically; ` +
       'move it aside and start the stand with --new-database.'));
   }
-  const major = fs.readFileSync(path.join(dataDir, 'PG_VERSION'), 'utf8').trim();
   if (major !== PG_MAJOR) {
     throw new StandError(t(`Каталог базы ${dataDir} создан PostgreSQL ${major}, а в стенде – ${PG_RELEASE}. Обновления ` +
       'мажорной версии в стенде нет: запустите версию стенда, которая создала базу.', `Database directory ${dataDir} was created by PostgreSQL ${major}, but the stand has ${PG_RELEASE}. The stand ` +
@@ -351,8 +461,8 @@ function pruneLogs(logsDir, now = new Date()) {
 }
 
 module.exports = {
-  PG_MAJOR, PG_RELEASE, PACKAGE_VERSION, PLATFORM_PACKAGES, CONF_NAME, INCLUDE_LINE, platformPackage, nativeDir, exe,
-  initdbArgs, syncOnlyArgs, startArgs, statusArgs, stopArgs, installBinaries, ensurePassword, passwordReadable, restrictToUser,
-  checkCluster, checkMajor, confText, binariesComplete,
+  PG_MAJOR, PG_RELEASE, PACKAGE_VERSION, PLATFORM_PACKAGES, CONF_NAME, INCLUDE_LINE, platformPackage, nativeDir, openPackage, exe,
+  initdbArgs, syncOnlyArgs, startArgs, statusArgs, stopArgs, installBinaries, ensurePassword, passwordReadable, passwordProblem, restrictToUser,
+  packageFiles, packageLinks, present, checkCluster, checkMajor, confText, binariesComplete,
   writeConf, rotateLog, pruneLogs,
 };

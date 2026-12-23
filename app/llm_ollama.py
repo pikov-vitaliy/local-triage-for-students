@@ -17,12 +17,12 @@ from typing import Any
 
 from app import model_traffic
 from app.config import model_json_schema_mode
-from app.llm import (DEFAULT_OPTIONS, RAW_KEEP, LlmError, PromptOverflowError, _check_prompt_size, _count,
+from app.llm import (DEFAULT_OPTIONS, PROMPT_TOO_LONG, RAW_KEEP, LlmError, PromptOverflowError, _check_prompt_size, _count,
                      _one_line, _retry_messages, _seconds, _token_budget, answer_schema, check_answer, extract_answer,
                      is_cloud_model, norm_model_name, retry_message)
 from app.llm_http import ServerClient, _scrub_error, _scrub_value, track_sent, tracked
 from app.llm_net import (ALLOWED_HOSTS, CONNECT_TIMEOUT_S, MAX_RESPONSE_BYTES, _ip, _os_error_text,
-                         _PinnedHTTPSConnection, _Target, _TooLarge, lan_address_ok)
+                         _PinnedHTTPSConnection, _Target, _TooLarge, lan_address_ok, url_port)
 from app.models import LlmStats
 from app.i18n import N_
 
@@ -38,8 +38,56 @@ OLLAMA_NO_VERSION = N_("В ответе /api/version нет версии: по �
 OLLAMA_NO_MODELS = N_("В ответе /api/tags нет списка моделей: по адресу {url}, похоже, не Ollama.")
 OLLAMA_CONNECT_TIMEOUT = N_("Ollama не отвечает по адресу {base}: соединение не установлено за {seconds}. Проверьте "
                             "адрес Ollama на странице «Настройки» и что Ollama запущена.")
+# Проверка адреса (_target): подсказка hint – тоже шаблон, на языке интерфейса она узнаётся внутри текста
+OLLAMA_HINT_LOCAL = N_("нужен адрес вида http://127.0.0.1:11434; разрешённые хосты: {hosts}")
+OLLAMA_HINT_LAN = N_("нужен адрес сервера в сети организации, например http://10.0.0.5:11434")
+OLLAMA_BAD_TRUST = N_("Класс доверия «{trust}» не поддерживается: запрос к модели не отправлен.")
+OLLAMA_NO_ADDRESS = N_("Адрес сервера Ollama не задан (страница «Настройки»): {hint}.")
+OLLAMA_BAD_ADDRESS = N_("Адрес сервера Ollama не распознан: {hint}.")
+OLLAMA_NO_TLS = N_("В этой сборке Python нет поддержки https: укажите адрес Ollama с http://.")
+OLLAMA_USERINFO = N_("В адресе сервера Ollama не должно быть имени пользователя и пароля: {hint}.")
+OLLAMA_FOREIGN_HOST = N_("Сервер Ollama «{host}» не входит в разрешённые – запрос не отправлен, код находок не должен "
+                         "покидать компьютер: {hint}.")
+# подсказка здесь – частью текста: такой же отказ клиента API чат-завершений – с другим примером адреса
+OLLAMA_NOT_PRIVATE = N_("Адрес сервера «{host}» – не частная сеть: запрос не отправлен, нужен адрес сервера в сети "
+                        "организации, например http://10.0.0.5:11434.")
+OLLAMA_BAD_PORT = N_("В адресе сервера Ollama неверный порт: {hint}.")
+OLLAMA_EXTRA_PARTS = N_("В адресе сервера Ollama не должно быть «?» и «#»: {hint}.")
 SHOWN_TEXTS = (OLLAMA_CONNECT_TIMEOUT, OLLAMA_NOT_JSON, OLLAMA_TIMEOUT, OLLAMA_TOO_LARGE, OLLAMA_REFUSED, OLLAMA_DROPPED, OLLAMA_NO_VERSION,
-               OLLAMA_NO_MODELS)
+               OLLAMA_NO_MODELS, OLLAMA_HINT_LOCAL, OLLAMA_HINT_LAN, OLLAMA_BAD_TRUST, OLLAMA_NO_ADDRESS,
+               OLLAMA_BAD_ADDRESS, OLLAMA_NO_TLS, OLLAMA_USERINFO, OLLAMA_FOREIGN_HOST, OLLAMA_NOT_PRIVATE,
+               OLLAMA_BAD_PORT, OLLAMA_EXTRA_PARTS, PROMPT_TOO_LONG,
+               # шаблоны текстов, которые клиент собирает на месте; сверяет tests/test_shown_errors.py
+               N_("Ollama не отвечает по адресу {base} ({path}): {error}."),
+               N_("Сервер {base} ответил перенаправлением (HTTP {status}) на {path}. Перенаправления не выполняются: укажите "
+                  "адрес Ollama напрямую."),
+               N_("Ollama ({base}) ответила ошибкой HTTP {status} на {path}: {reason}."),
+               N_("Ollama ({base}) ответила ошибкой HTTP {status} на {path} (ответ сервера: {detail})."),
+               N_("Ollama ({base}) ответила ошибкой HTTP {status} на {path}."),
+               N_("Ollama вернула ошибку на /api/chat: {reason}."),
+               N_("Ollama вернула ошибку на /api/chat (ответ сервера: {detail})."), N_("Ollama вернула ошибку на /api/chat."),
+               N_("После завершения потока модели получены лишние данные."),
+               N_("Некорректная строка JSON в потоке модели."), N_("Строка потока модели не является объектом JSON."),
+               N_("Некорректное сообщение потока модели."), N_("Некорректный текст в потоке модели."),
+               N_("Поток модели превысил предел размера ответа."),
+               N_("Поток модели завершился без подтверждения завершения ответа."),
+               N_("В ответе /api/ps нет списка моделей: по этому адресу, похоже, не Ollama."),
+               N_("Ответ /api/chat – не объект JSON."),
+               N_("Модель «{name}» не прогрета: {reason}."),
+               N_("Пробная генерация не удалась: сервер {base} не вернул ответ модели."),
+               N_("Модели «{name}» нет на сервере Ollama ({base}). Загрузите её командой: ollama pull {model}"),
+               N_("Модель «{name}» облачная: запросы к ней уходят с компьютера, а код находок должен оставаться на месте. "
+                  "Выберите локальную модель."),
+               N_("Модель дважды ответила не по формату: {problems}."),
+               N_("Промпт, по счёту модели ({used} токенов), не поместился в окно контекста вместе с ответом ({window} "
+                  "токенов): начало могло быть обрезано, ответ не принят."),
+               N_("Ответ модели оборван: {reason}."),
+               N_("модель рассуждала и не дошла до ответа за {limit} токенов (num_predict = {predict})"),
+               N_("исчерпан предел длины ответа (num_predict = {limit})"),
+               N_("Для разбора находок поднимите «Предел ответа с рассуждением» в профиле модели (не больше половины окна "
+                  "контекста – при нехватке поднимите и окно), выключите рассуждение или выберите другую модель."),
+               N_("Для разбора находок поднимите «Предел ответа разбора» в профиле модели (не больше четверти окна "
+                  "контекста) или выберите другую модель."))
 
 PS_TIMEOUT_S = 5.0  # /api/ps опрашивается часто (метрики), долго ждать нельзя
 UNLOAD_TIMEOUT_S = 30.0  # /api/generate с keep_alive 0 отвечает сразу, но выгрузка большой модели не мгновенна
@@ -98,13 +146,13 @@ def read_chat_stream(chunks, progress):
 # Сообщения Ollama -> понятное описание; исходный текст остаётся в LlmError.detail.
 _SERVER_ERRORS = (
     (re.compile(r"out of memory|cudamalloc|insufficient memory|requires more system memory|unable to allocate", re.I),
-     "модели не хватает памяти (видеопамяти или оперативной): выберите модель меньше или уменьшите окно контекста"),
+     N_("модели не хватает памяти (видеопамяти или оперативной): выберите модель меньше или уменьшите окно контекста")),
     (re.compile(r"does not support (?:chat|generate|completion)", re.I),
-     "модель не умеет отвечать на сообщения (например, это модель для эмбеддингов)"),
-    (re.compile(r"not found", re.I), "модель или путь не найдены на сервере"),
+     N_("модель не умеет отвечать на сообщения (например, это модель для эмбеддингов)")),
+    (re.compile(r"not found", re.I), N_("модель или путь не найдены на сервере")),
     (re.compile(r"context (?:length|window|size)|prompt is too long|input (?:is )?too long|"
-                r"exceeds? (?:the )?(?:maximum )?context", re.I), "промпт не помещается в окно контекста модели"),
-    (re.compile(r"runner|terminated|exit status", re.I), "процесс модели на сервере Ollama остановился"),
+                r"exceeds? (?:the )?(?:maximum )?context", re.I), N_("промпт не помещается в окно контекста модели")),
+    (re.compile(r"runner|terminated|exit status", re.I), N_("процесс модели на сервере Ollama остановился")),
 )
 
 
@@ -153,36 +201,36 @@ class OllamaClient(ServerClient):
 
     def _target(self) -> _Target:
         if self.trust not in ("local", "lan"):
-            raise LlmError(f"Класс доверия «{self.trust}» не поддерживается: запрос к модели не отправлен.")
-        hint = (f"нужен адрес вида http://127.0.0.1:11434; разрешённые хосты: {', '.join(ALLOWED_HOSTS)}"
-                if self.trust == "local" else "нужен адрес сервера в сети организации, например http://10.0.0.5:11434")
+            raise LlmError(OLLAMA_BAD_TRUST.format(trust=self.trust))
+        hint = OLLAMA_HINT_LOCAL.format(hosts=", ".join(ALLOWED_HOSTS)) if self.trust == "local" else OLLAMA_HINT_LAN
         if not self.url:
-            raise LlmError(f"Адрес сервера Ollama не задан (страница «Настройки»): {hint}.")
+            raise LlmError(OLLAMA_NO_ADDRESS.format(hint=hint))
         try:
             parts = urllib.parse.urlsplit(self.url)
         except ValueError:  # например, незакрытая «[» в адресе IPv6
-            raise LlmError(f"Адрес сервера Ollama не распознан: {hint}.") from None
+            raise LlmError(OLLAMA_BAD_ADDRESS.format(hint=hint)) from None
         scheme = parts.scheme.lower()
         if scheme not in ("http", "https") or not parts.netloc:
-            raise LlmError(f"Адрес сервера Ollama не распознан: {hint}.")
+            raise LlmError(OLLAMA_BAD_ADDRESS.format(hint=hint))
         if scheme == "https" and _PinnedHTTPSConnection is None:
-            raise LlmError("В этой сборке Python нет поддержки https: укажите адрес Ollama с http://.")
+            raise LlmError(OLLAMA_NO_TLS)
         if "@" in parts.netloc:
-            raise LlmError(f"В адресе сервера Ollama не должно быть имени пользователя и пароля: {hint}.")
+            raise LlmError(OLLAMA_USERINFO.format(hint=hint))
         host = (parts.hostname or "").lower()
+        if host.split() != [host]:  # http://:11434, http:// :11434
+            raise LlmError(OLLAMA_BAD_ADDRESS.format(hint=hint))
         if self.trust == "local" and host not in ALLOWED_HOSTS:
-            raise LlmError(f"Сервер Ollama «{host}» не входит в разрешённые – запрос не отправлен, код находок "
-                           f"не должен покидать компьютер: {hint}.")
+            raise LlmError(OLLAMA_FOREIGN_HOST.format(host=host, hint=hint))
         if self.trust == "lan":
             ip = _ip(host)
-            if not host or ip is not None and not lan_address_ok(ip):
-                raise LlmError(f"Адрес сервера «{host}» – не частная сеть: запрос не отправлен, {hint}.")
+            if ip is not None and not lan_address_ok(ip):
+                raise LlmError(OLLAMA_NOT_PRIVATE.format(host=host))
         try:
-            port = parts.port
+            port = url_port(parts)
         except ValueError:
-            raise LlmError(f"В адресе сервера Ollama неверный порт: {hint}.") from None
+            raise LlmError(OLLAMA_BAD_PORT.format(hint=hint)) from None
         if parts.query or parts.fragment:
-            raise LlmError(f"В адресе сервера Ollama не должно быть «?» и «#»: {hint}.")
+            raise LlmError(OLLAMA_EXTRA_PARTS.format(hint=hint))
         prefix = parts.path.rstrip("/")
         base = urllib.parse.urlunsplit((scheme, parts.netloc, prefix, "", ""))
         return _Target(scheme, host, port or (443 if scheme == "https" else 80), prefix, base)
@@ -328,7 +376,7 @@ class OllamaClient(ServerClient):
                                                "options": {"num_ctx": int(num_ctx)}}, timeout=timeout)
         if not isinstance(data, dict) or data.get("error") or data.get("done") is not True:
             reason = _one_line(data.get("error")) if isinstance(data, dict) and data.get("error") else \
-                "в ответе нет подтверждения загрузки (done)"
+                N_("в ответе нет подтверждения загрузки (done)")
             raise LlmError(f"Модель «{name}» не прогрета: {reason}.")
 
     @tracked
@@ -562,9 +610,9 @@ def _length_text(limit: Any, content: str, message: Mapping[str, Any], think: An
 def _no_json_reason(content: str, message: Mapping[str, Any]) -> str:
     if not content.strip():
         if str(message.get("thinking") or "").strip():
-            return "ответ пуст: модель не закончила рассуждение"
-        return "пустой ответ"
-    return "в ответе нет объекта JSON"
+            return N_("ответ пуст: модель не закончила рассуждение")
+        return N_("пустой ответ")
+    return N_("в ответе нет объекта JSON")
 
 
 def _stats(model: str, totals: Mapping[str, int], attempts: int, started: float) -> LlmStats:

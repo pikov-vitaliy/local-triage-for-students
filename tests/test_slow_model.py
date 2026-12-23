@@ -12,6 +12,8 @@ for folder in (ROOT, TESTS):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
 
+import pytest  # noqa: E402  – причина: как у соседей, пути заданы выше
+
 from app import journal  # noqa: E402
 from app.prompts import PROMPT_VERSION  # noqa: E402
 from fake_ollama import DEFAULT_STATS, verdict_answer  # noqa: E402
@@ -43,6 +45,7 @@ def generates(fake) -> list[dict]:
     return [body for _, path, body in fake.requests if path == "/api/generate"]
 
 
+@pytest.mark.timing
 def test_two_slow_answers_reload_model_once_between_findings(env: Env):
     env.fake.delay = 0.3
     env.fake.answers = [answer(100, delay=0.0), answer(100), answer(100),

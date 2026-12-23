@@ -3,7 +3,7 @@ import copy
 import time
 import pytest
 from playwright.sync_api import expect
-from e2e_support import create_demo, run_triage
+from e2e_support import create_demo, run_triage, tasks_answer
 
 pytestmark = pytest.mark.e2e
 
@@ -14,7 +14,7 @@ def test_observer_logical_day_has_bounded_dom_and_inflight_requests(ui):
       window.EventSource=class extends Native {constructor(...args){super(...args);this.counted=true;window.observationSources.created++;window.observationSources.open++;}
       close(){if(this.counted){this.counted=false;window.observationSources.open--;}return super.close();}};})();""")
     pid = create_demo(page)
-    rid = run_triage(page, pid)
+    run_triage(page, pid)
     state = page.request.get(page.url + '/status').json()
     state = copy.deepcopy(state)
     origin = time.time()
@@ -30,7 +30,7 @@ def test_observer_logical_day_has_bounded_dom_and_inflight_requests(ui):
         state['metrics']['observed_at'] = stamp
         state['metrics']['host']['sampled_at'] = stamp
         state['current'] = {'phase': 'generating', 'last_model_event_at': stamp}
-        route.fulfill(json=state)
+        route.fulfill(json=tasks_answer(state))
 
     def history(route):
         count = 1440 if '24h' in route.request.url else 180
@@ -39,7 +39,7 @@ def test_observer_logical_day_has_bounded_dom_and_inflight_requests(ui):
                    'vram': 12000+i%300, 'ram': 20+i%5} for i in range(count)]
         route.fulfill(json={'points': points})
 
-    page.route(f'**/runs/{rid}/status', status)
+    page.route('**/api/tasks/active*', status)  # опрос страницы прогона – общий (план dev42)
     page.route('**/api/metrics/history?*', history)
     page.evaluate("""() => {const original=window.fetch;window.observationTest={active:0,max:0};window.fetch=async(...args)=>{
       const t=window.observationTest;t.active++;t.max=Math.max(t.max,t.active);

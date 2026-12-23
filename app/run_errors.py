@@ -170,11 +170,25 @@ def _known(text: str, msgids: tuple[str, ...], depth: int) -> str:
     if text in cat:
         return cat[text]
     templates, fixed = _ordered(msgids)
+    for msgid in fixed:  # законченная фраза до или после другого текста: её «; » и «: » – не границы частей
+        phrase = msgid.strip()
+        if not phrase.endswith("."):
+            continue
+        if text == phrase:  # у приписок msgid начинается с пробела, в каталоге такого ключа без него нет
+            return i18n.translate(msgid).strip()
+        if text.startswith(phrase + " "):
+            return f"{i18n.translate(msgid).strip()} {_known(text[len(phrase) + 1:], msgids, depth)}"
+        head = text.removesuffix(" " + phrase)
+        if head != text and not head.endswith(":"):  # после «…: » фраза – часть другого текста, его узнает шаблон
+            return f"{_known(head, msgids, depth)} {i18n.translate(msgid).strip()}"
     for msgid in templates:
         match = _pattern(msgid).fullmatch(text)
         if match:
-            values = {key: _known(value, msgids, depth + 1) if depth < 3 else value
-                      for key, value in match.groupdict().items()}
+            # {problems} – замечания к ответу модели через «; »: каждое узнаётся само, иначе шаблон одного замечания
+            # («нет ключа «{key}»») накрыл бы весь список однотипных
+            values = {key: "; ".join(_known(part, msgids, depth + 1)
+                                     for part in (value.split("; ") if key == "problems" else [value]))
+                      if depth < 3 else value for key, value in match.groupdict().items()}
             return i18n._(msgid, **values)
     if "; " in text and depth < 4:  # заметка среза – части через «; »
         parts = text.split("; ")
@@ -204,6 +218,14 @@ def known_parts(text: Any, msgids: Iterable[str], sep: str = "; ") -> str:
     return sep.join(_known(part, ids, 0) for part in text.split(sep))
 
 
+def client_texts() -> tuple[str, ...]:
+    """Тексты ошибок обращения к модели и к OSV: у каждого модуля клиента свой перечень SHOWN_TEXTS. Полноту перечней по
+    коду модулей сверяет tests/test_shown_errors.py."""
+    from app import executors, llm, llm_chat, llm_http, llm_messages, llm_net, llm_ollama, provider_keys
+    return tuple(text for module in (llm, llm_net, llm_http, llm_chat, llm_messages, llm_ollama, executors, provider_keys)
+                 for text in module.SHOWN_TEXTS)
+
+
 def stored_texts() -> tuple[str, ...]:
     """Известные хранимые тексты ошибок прогонов (msgid; часть – шаблоны с подстановками)."""
     from app import ask, context, db, model_traffic, triage
@@ -211,9 +233,8 @@ def stored_texts() -> tuple[str, ...]:
                                                  "UNKNOWN_BEFORE_RESUME", "QUESTION_UNKNOWN",
                                                  "QUESTION_UNKNOWN_RESTART")]
     extra.append(getattr(model_traffic, "KEY_IN_ANSWER", ""))
-    from app import llm_chat, llm_ollama, logsafe
-    extra.extend(llm_ollama.SHOWN_TEXTS)
-    extra.extend(llm_chat.SHOWN_TEXTS)
+    from app import logsafe
+    extra.extend(client_texts())
     extra.extend((logsafe.FAILURE_TEXT, "Не удалось собрать контекст", "Не удалось сохранить срез",
                   "Не удалось собрать промпт", "Ответ модели не разобран", "Не удалось сохранить вердикт"))  # частые ошибки соединения с Ollama: «Проверить», профили, прогоны
     # заметки среза входят в «Нет кода для разбора: …»

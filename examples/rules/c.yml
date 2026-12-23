@@ -1,0 +1,316 @@
+# Учебные правила стенда «Локальный триаж» для C и C++ (лицензия репозитория – MIT).
+rules:
+  - id: lt.c.unbounded-copy
+    languages: [c, cpp]
+    severity: ERROR
+    message: Строка копируется или дописывается в буфер без проверки длины – возможно переполнение
+    metadata: {cwe: ["CWE-120"], category: Переполнение буфера}
+    patterns:
+      - pattern-either:
+          - pattern: strcpy($D, $S)
+          - pattern: strcat($D, $S)
+          - pattern: stpcpy($D, $S)
+          - pattern: wcscpy($D, $S)
+          - pattern: wcscat($D, $S)
+      - pattern-not: strcpy($D, "...")
+      - pattern-not: strcat($D, "...")
+      - pattern-not: stpcpy($D, "...")
+  - id: lt.c.sprintf
+    languages: [c, cpp]
+    severity: ERROR
+    message: sprintf или vsprintf пишет в буфер без ограничения длины – возможно переполнение; вместо sprintf нужен snprintf, вместо vsprintf – vsnprintf
+    metadata: {cwe: ["CWE-120"], category: Переполнение буфера}
+    pattern-either:
+      - pattern: vsprintf($D, $F, $A)
+      - patterns:
+          - pattern: sprintf($D, "$F", ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?s).*%-?[0-9]*l?s
+  - id: lt.c.gets
+    languages: [c, cpp]
+    severity: ERROR
+    message: gets читает строку без ограничения длины – переполнение буфера, нужен fgets
+    metadata: {cwe: ["CWE-242"], category: Переполнение буфера}
+    pattern: gets($B)
+  - id: lt.c.scanf-unbounded
+    languages: [c, cpp]
+    severity: ERROR
+    message: В формате scanf у %s или %[ нет предела длины – возможно переполнение буфера
+    metadata: {cwe: ["CWE-120"], category: Переполнение буфера}
+    patterns:
+      - pattern-either:
+          - pattern: scanf("$F", ...)
+          - pattern: fscanf($H, "$F", ...)
+          - pattern: sscanf($H, "$F", ...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: (?s).*%l?[s\[]
+  - id: lt.c.strncpy-no-terminator
+    languages: [c, cpp]
+    severity: WARNING
+    message: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой
+    metadata: {cwe: ["CWE-170"], category: Незавершённая строка}
+    patterns:
+      - pattern: strncpy($D, $S, $N)
+      - pattern-not: strncpy($D, $S, sizeof($D) - 1)
+  - id: lt.c.copy-length
+    languages: [c, cpp]
+    severity: WARNING
+    message: Длина копирования или чтения берётся из переменной – без сверки с размером буфера возможно переполнение
+    metadata: {cwe: ["CWE-787"], category: Запись за границей буфера}
+    patterns:
+      - pattern-either:
+          - pattern: memcpy($D, $S, $N)
+          - pattern: memmove($D, $S, $N)
+          - pattern: fread($D, $S, $N, $F)
+          - pattern: read($H, $D, $N)
+          - pattern: recv($H, $D, $N, $F)
+      - metavariable-pattern:
+          metavariable: $N
+          patterns:
+            - pattern: $X
+            - pattern-not-regex: ^\s*sizeof\b[^*+]*$
+            - pattern-not-regex: ^\s*\(?\s*(0[xX][0-9a-fA-F]+|[0-9]+)\s*[uUlL]*\s*\)?\s*$
+  - id: lt.c.format-string
+    languages: [c, cpp]
+    severity: ERROR
+    message: Строка формата берётся из переменной – возможна атака через строку формата
+    metadata: {cwe: ["CWE-134"], category: Строка формата}
+    patterns:
+      - pattern-either:
+          - pattern: printf($X, ...)
+          - pattern: fprintf($F, $X, ...)
+          - pattern: sprintf($D, $X, ...)
+          - pattern: snprintf($D, $N, $X, ...)
+          - pattern: syslog($P, $X, ...)
+      - metavariable-pattern:
+          metavariable: $X
+          patterns:
+            - pattern: $V
+            - pattern-not: '"..."'
+  - id: lt.c.command-exec
+    languages: [c, cpp]
+    severity: ERROR
+    message: Команда операционной системы из данных – возможно внедрение команд
+    metadata: {cwe: ["CWE-78"], category: Внедрение команд}
+    patterns:
+      - pattern-either:
+          - pattern: system($X)
+          - pattern: popen($X, ...)
+          - pattern: _popen($X, ...)
+          - pattern: WinExec($X, ...)
+          - pattern: execl($SH, $A0, "-c", $X, ...)
+      - pattern-not: system("...")
+      - pattern-not: popen("...", ...)
+      - pattern-not: _popen("...", ...)
+      - pattern-not: WinExec("...", ...)
+      - pattern-not: execl($SH, $A0, "-c", "...", ...)
+  - id: lt.c.path-from-data
+    languages: [c, cpp]
+    severity: WARNING
+    message: Файл открывается по имени из данных – возможен доступ к чужому файлу
+    metadata: {cwe: ["CWE-22"], category: Обход пути}
+    patterns:
+      - pattern-either:
+          - pattern: fopen($P, ...)
+          - pattern: open($P, $FL, ...)
+          - pattern: freopen($P, ...)
+      - pattern-not: fopen("...", ...)
+      - pattern-not: open("...", ...)
+      - pattern-not: freopen("...", ...)
+  - id: lt.c.temp-file
+    languages: [c, cpp]
+    severity: WARNING
+    message: Предсказуемое имя временного файла – его могут подменить ссылкой, нужен mkstemp
+    metadata: {cwe: ["CWE-377"], category: Временный файл}
+    pattern-either:
+      - pattern: tmpnam(...)
+      - pattern: tempnam(...)
+      - pattern: mktemp(...)
+      - patterns:
+          - pattern-either:
+              - pattern: fopen("$P", ...)
+              - pattern: open("$P", ...)
+          - metavariable-regex:
+              metavariable: $P
+              regex: ^/(var/)?tmp/.
+  - id: lt.c.toctou-access
+    languages: [c, cpp]
+    severity: WARNING
+    message: Файл проверяется по имени отдельно от открытия – между проверкой и использованием его могут подменить
+    metadata: {cwe: ["CWE-367"], category: Состояние гонки}
+    pattern-either:
+      - pattern: access($P, $M)
+      - pattern: _access($P, $M)
+      - patterns:
+          - pattern-either:
+              - pattern: stat($P, $S)
+              - pattern: lstat($P, $S)
+          - pattern-inside: |
+              $R $FN(...) {
+                ...
+                fopen($P, ...);
+                ...
+              }
+  - id: lt.c.alloc-no-terminator
+    languages: [c, cpp]
+    severity: ERROR
+    message: Размер буфера посчитан по strlen без места под завершающий ноль – запись на байт дальше буфера
+    metadata: {cwe: ["CWE-131"], category: Ошибка размера буфера}
+    patterns:
+      - pattern: malloc(<... strlen($S) ...>)
+      - pattern-not: malloc(<... $A + 1 ...>)
+      - pattern-not: malloc(<... 1 + $A ...>)
+  - id: lt.c.alloc-from-input
+    mode: taint
+    languages: [c, cpp]
+    severity: WARNING
+    message: Размер выделяемой памяти задают входные данные – нужен предел, иначе память можно исчерпать
+    metadata: {cwe: ["CWE-789"], category: Выделение памяти}
+    pattern-sources:
+      - pattern: atoi(...)
+        exact: true
+      - pattern: atol(...)
+        exact: true
+      - pattern: strtol(...)
+        exact: true
+      - pattern: strtoul(...)
+        exact: true
+      - pattern: strtoull(...)
+        exact: true
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: malloc($N)
+              - pattern: calloc($N, ...)
+              - pattern: realloc($P, $N)
+          - focus-metavariable: $N
+  - id: lt.c.index-from-input
+    mode: taint
+    languages: [c, cpp]
+    severity: ERROR
+    message: Индекс массива задают входные данные – без проверки границ возможны чтение и запись вне массива
+    metadata: {cwe: ["CWE-129"], category: Выход за границы массива}
+    pattern-sources:
+      - pattern: atoi(...)
+        exact: true
+      - pattern: atol(...)
+        exact: true
+      - pattern: strtol(...)
+        exact: true
+      - pattern: strtoul(...)
+        exact: true
+    pattern-sinks:
+      - patterns:
+          - pattern: $A[$I]
+          - pattern-not-inside: if (<... $I < $MAX ...>) { ... }
+          - pattern-not-inside: if (<... $I <= $MAX ...>) { ... }
+          - focus-metavariable: $I
+  - id: lt.c.integer-truncation
+    languages: [c, cpp]
+    severity: INFO
+    message: Число приводится к 16-битному типу – старшие разряды теряются, проверка размера может обмануться
+    metadata: {cwe: ["CWE-197"], category: Усечение числа}
+    pattern-either:
+      - pattern: (unsigned short)$X
+      - pattern: (short)$X
+      - pattern: (uint16_t)$X
+  - id: lt.c.double-free
+    languages: [c, cpp]
+    severity: ERROR
+    message: Память освобождается дважды
+    metadata: {cwe: ["CWE-415"], category: Повторное освобождение}
+    patterns:
+      - pattern: |
+          free($P);
+          ...
+          free($P);
+      - pattern-not: |
+          free($P);
+          ...
+          $P = $X;
+          ...
+          free($P);
+  - id: lt.c.free-without-null
+    languages: [c, cpp]
+    severity: WARNING
+    message: После free указатель не обнулён – возможно обращение к освобождённой памяти или повторное освобождение
+    metadata: {cwe: ["CWE-416"], category: Обращение к освобождённой памяти}
+    patterns:
+      - pattern: free($P);
+      - pattern-not-inside: |
+          free($P);
+          ...
+          $P = $X;
+  - id: lt.c.leak
+    languages: [c, cpp]
+    severity: WARNING
+    message: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка
+    metadata: {cwe: ["CWE-401"], category: Утечка памяти}
+    patterns:
+      - pattern-either:
+          - pattern: $P = malloc(...);
+          - pattern: $P = ($T)malloc(...);
+          - pattern: $P = calloc(...);
+          - pattern: $P = ($T)calloc(...);
+          - pattern: $T0 $P = malloc(...);
+          - pattern: $T0 $P = ($T)malloc(...);
+          - pattern: $T0 $P = calloc(...);
+          - pattern: $T0 $P = ($T)calloc(...);
+      - pattern-not-inside: |
+          $R $F(...) {
+            ...
+            free($P);
+            ...
+          }
+      - pattern-not-inside: |
+          $R $F(...) {
+            ...
+            return $P;
+          }
+  - id: lt.c.malloc-unchecked
+    languages: [c, cpp]
+    severity: INFO
+    message: Результат malloc не проверяется – при нехватке памяти программа обратится по нулевому указателю
+    metadata: {cwe: ["CWE-690"], category: Нулевой указатель}
+    patterns:
+      - pattern-either:
+          - pattern: $P = malloc(...);
+          - pattern: $P = ($T)malloc(...);
+          - pattern: $T0 $P = malloc(...);
+          - pattern: $T0 $P = ($T)malloc(...);
+      - pattern-not-inside: |
+          $R $F(...) {
+            ...
+            if (<... $P ...>) { ... }
+            ...
+          }
+  - id: lt.c.weak-random
+    languages: [c, cpp]
+    severity: INFO
+    message: rand и random не годятся для ключей и токенов – нужен криптостойкий генератор
+    metadata: {cwe: ["CWE-338"], category: Слабая случайность}
+    pattern-either:
+      - pattern: rand()
+      - pattern: random()
+      - pattern: srand(...)
+  - id: lt.c.env-decision
+    languages: [c, cpp]
+    severity: INFO
+    message: Переменную окружения задаёт тот, кто запускает программу – полагаться на неё в проверках нельзя
+    metadata: {cwe: ["CWE-807"], category: Недоверенные данные}
+    pattern: getenv(...)
+  - id: lt.c.hardcoded-secret
+    languages: [c, cpp]
+    severity: WARNING
+    message: Секрет записан в коде строкой
+    metadata: {cwe: ["CWE-798"], category: Секрет в коде}
+    patterns:
+      - pattern-either:
+          - pattern: $T $K = "...";
+          - pattern: $T $K[] = "...";
+          - pattern: $T $K[$N] = "...";
+      - metavariable-regex:
+          metavariable: $K
+          regex: (?i).*(secret|passw|_pass|token|api_?key).*

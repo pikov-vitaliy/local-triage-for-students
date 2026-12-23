@@ -57,15 +57,15 @@ related: [DEMO.md, hub-format.md, external-providers.md]
    `--limit` (5) уязвимостей, усечение отмечается в `note`. Запрос к OSV не удался – компонент пропущен, код выхода 2:
    такой CSV неполон, повторить сбор.
 4. **Выгрузка.** `.venv\Scripts\python scripts/make_hub_from_sast.py --app "PyGoat" --codebase pygoat --language
-   Python --bandit … --semgrep … --source-root test-projects/pygoat --sca … --out test-projects/pygoat-hub.xlsx`
-   (номера находок – с 900001; у Juice Shop – `--start-id 700001`, у WebGoat – `--start-id 800001`). Пути из отчётов
-   приводятся к путям внутри клона: всё до папки `pygoat/` снимается, откуда бы ни запускались анализаторы, а с
-   `--source-root` берётся тот вариант пути, файл которого есть в клоне (имя клона бывает и папкой внутри проекта –
-   у WebGoat это пакет `org/owasp/webgoat`). Строка кода находки Semgrep без входа в учётную запись Semgrep в отчёте –
-   заглушка «requires login»: с `--source-root` строка берётся из файла клона. Язык находки – по файлу (Dockerfile,
-   HTML, TypeScript…), `--language` – для остальных. Одна находка на (файл, строка): срабатывания Bandit и Semgrep на
-   одной строке не дублируются; критичность Bandit HIGH/MEDIUM/LOW и Semgrep ERROR/WARNING/INFO переводится в
-   High/Medium/Low.
+   Python --bandit … --semgrep … --source-root test-projects/pygoat --sca … --out test-projects/pygoat-hub.xlsx` (номера
+   находок – с 900001; у Juice Shop – `--start-id 700001`, у WebGoat – `--start-id 800001`). Пути из отчётов приводятся
+   к путям внутри клона: всё до папки `pygoat/` снимается, откуда бы ни запускались анализаторы, а с `--source-root`
+   берётся тот вариант пути, файл которого есть в клоне (имя клона бывает и папкой внутри проекта – у WebGoat это пакет
+   `org/owasp/webgoat`). Строка кода находки Semgrep без входа в учётную запись Semgrep в отчёте – заглушка «requires
+   login»: с `--source-root` строка берётся из файла клона. Язык находки – по файлу (Dockerfile, HTML, TypeScript…),
+   `--language` – для остальных; у `.h` с `--language C++` язык C++, иначе C. Одна находка на (файл, строка):
+   срабатывания Bandit и Semgrep на одной строке не дублируются; критичность Bandit HIGH/MEDIUM/LOW и Semgrep
+   ERROR/WARNING/INFO переводится в High/Medium/Low.
    - **Исправлено 25.10:** выгрузки до исправления несли у всех находок Semgrep строку «requires
      login» (модель получала «фрагмент не найден рядом со строкой находки»), язык всей выгрузки у Dockerfile и
      шаблонов, а у WebGoat 43 пути из 45 вели к несуществующим файлам. Выгрузки пересобраны с прежними номерами

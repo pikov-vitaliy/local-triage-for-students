@@ -36,6 +36,7 @@ from __future__ import annotations
 import html
 import json
 import re
+from collections import Counter
 from difflib import ndiff, unified_diff
 from datetime import UTC, datetime
 from html.parser import HTMLParser
@@ -190,11 +191,30 @@ def _paragraph(lines: list[str]) -> str:
     return "<p>" + "<br>".join(one(line) for line in lines) + "</p>"
 
 
-def blank_for_send(row: dict) -> hub_block_version.Retarget:
-    """Блок заготовки, который уходит в Hub (ADR-0132): исходная заготовка с целевой версией из текста дефекта.
-    Сама заготовка в `blank_json` остаётся исходной: Hub может дописать её второй раз, и её нужно узнать (`_blank_appended_twice`)."""
-    blank = str((loads(row.get("blank_json"), {}) or {}).get("description") or "")
-    return hub_block_version.for_defect(str(row.get("kind") or ""), str(row.get("command_text") or ""), blank)
+def blank_for_send(row: dict, decision: dict | None = None) -> hub_block_version.Retarget:
+    """Блок заготовки, который уходит в Hub (ADR-0132): исходная заготовка с версией из текста дефекта. Сама заготовка в
+    `blank_json` остаётся исходной: Hub может дописать её второй раз, и её нужно узнать (`_blank_appended_twice`). Решение
+    записано рядом с заготовкой (block_target_json) из того же снимка набора, что и текст; decision – взять это вместо него."""
+    blank = loads(row.get("blank_json"), {}) or {}
+    return _retargeted(row, str(row.get("command_text") or ""), str(blank.get("description") or ""),
+                       decision or blank.get("_block_target"))
+
+
+def block_target_json(target: dict | None) -> str:
+    """Начальный blank_json строки: компонент и решение, по которым версия ставится в служебный блок Hub; ответ Hub запись дополняет
+    (_on_blank). В тело запроса поля с «_» не попадают (create_body)."""
+    return dumps({"_block_target": target}) if target else ""
+
+
+def _retargeted(row: dict, command_text: str, block: str, decision: dict | None) -> hub_block_version.Retarget:
+    """Блок с версией из строки обновления своего компонента (hub_block_version.for_defect); компонент и «Исправленной версии
+    нет» – из decision (hub_defect_routes.block_target). В записи его нет (заготовка до 0.10.0.dev42) – блок как есть, с пометкой."""
+    return hub_block_version.for_defect(str(row.get("kind") or ""), block, decision, command_text)
+
+
+def _block_with_target(row: dict, prep: dict, block: str) -> hub_block_version.Retarget:
+    """Блок «Push в Hub» с версией из текста; компонент – из снимка набора, по которому собрана подготовка (prep["block_target"])."""
+    return _retargeted(row, prep["command_text"], block, prep.get("block_target"))
 
 
 def description_html(command_text: str, blank_description: Any) -> str:
@@ -297,6 +317,9 @@ def level_codes_changed(used: dict, codes: dict) -> bool:
     return any(codes.get(key) != code for key, code in used.items())
 
 
+LEVEL_DIFF = i18n.N_("{field}: отправлено {sent}, прочитано {seen}")
+
+
 def level_diffs(sent: dict, defect: dict) -> list[str]:
     """Отправленные уровни и коды, которых нет в прочитанном дефекте (ревью dev11 A3/B3): уровень – по имени и rank.
     Сверяются поля, которые чтение вернуло (в DefectDto Hub priority и severity обязательны); поля нет в ответе –
@@ -312,11 +335,10 @@ def level_diffs(sent: dict, defect: dict) -> list[str]:
             else:
                 same = level == seen
             if not same:
-                diffs.append(i18n._("{field}: отправлено {sent}, прочитано {seen}", field=field,
-                                    sent=json.dumps(level, ensure_ascii=False), seen=json.dumps(seen, ensure_ascii=False)))
+                diffs.append(i18n._(LEVEL_DIFF, field=field, sent=json.dumps(level, ensure_ascii=False),
+                                    seen=json.dumps(seen, ensure_ascii=False)))
         if id_field in sent and id_field in defect and defect[id_field] != sent[id_field]:
-            diffs.append(i18n._("{field}: отправлено {sent}, прочитано {seen}", field=id_field, sent=sent[id_field],
-                                seen=defect.get(id_field)))
+            diffs.append(i18n._(LEVEL_DIFF, field=id_field, sent=sent[id_field], seen=defect.get(id_field)))
     return diffs
 
 
@@ -415,13 +437,18 @@ def composition_diff(row: dict, defect: dict) -> dict:
             "extra": sorted(actual - (expected or set())), "problems": problems}
 
 
+def _without_reasons(verify_json: Any) -> dict:
+    """Запись сверки без причин прежнего чтения: новое чтение записывает только свою, иначе карточка показала бы обе."""
+    return {k: v for k, v in (loads(verify_json, {}) or {}).items() if k not in ("confirmation", "composition")}
+
+
 def _unconfirmed_composition(db, row, op, expect_op, defect, **fields):
     diff = composition_diff(row, defect)
     if not any(diff.values()):
         return False
     parts = [i18n._("Недостающие связи: {links}", links=", ".join(f"{t}:{i}" for i, t in diff["missing"])),
              i18n._("Лишние связи: {links}", links=", ".join(f"{t}:{i}" for i, t in diff["extra"])), *diff["problems"]]
-    verification = loads(fields.pop("verify_json", row.get("verify_json")), {})
+    verification = _without_reasons(fields.pop("verify_json", row.get("verify_json")))
     verification["composition"] = diff
     db.hub_defect_update(int(row["id"]), expect_state=row["state"], expect_op=expect_op,
                          state="unconfirmed", verify_op_id=None, import_json=dumps(_read_of(defect)),
@@ -685,8 +712,18 @@ def view(row: dict | None) -> dict:
     if state == "unconfirmed" and loads(row.get("verify_json"), {}).get("composition"):
         text += " " + error
     confirmation = loads(row.get("verify_json"), {}).get("confirmation", {})
+    if state == "done":  # итог «Push в Hub» новее различий, оставшихся от создания
+        confirmation = _update_difference(row) or confirmation
+    elif state == "unconfirmed" or (state == "unknown" and not row.get("verify_op_id")):
+        text = " ".join(p for p in (text, difference_text(confirmation)) if p)
     return {"state": state, "final": final, "text": text, "tone": tone, "verify": verify,
-            "diff": confirmation.get("diff", "")}
+            "differs": difference_text(confirmation), "diff": shown_difference(confirmation)}
+
+
+def _update_difference(row: dict) -> dict:
+    """Что не совпало после «Push в Hub», пока его итог не подтверждён; иначе {}."""
+    state = update_state(row)
+    return state.get("content_difference") or {} if state.get("phase") in ("unconfirmed", "unclear", "unknown") else {}
 
 
 def preview(db: Database, row: dict, card_url: Callable[[str], str]) -> dict | None:
@@ -844,7 +881,7 @@ def _on_blank(db: Database, row: dict, op: dict) -> None:
         if added.get("where_added"):
             fields["command_text"] = added["command_text"]
     db.hub_defect_update(int(row["id"]), expect_state="blank", expect_op=mine, state="preview",
-                         blank_json=dumps({**blank, "_targets": blank_target_ids(row)}),
+                         blank_json=dumps({**blank, **(loads(row.get("blank_json"), {}) or {}), "_targets": blank_target_ids(row)}),
                          draft_fields_json=dumps(defect_drafts.fields_of(blank)), error="", **fields)
 
 
@@ -968,8 +1005,8 @@ def _on_read(db: Database, row: dict, op: dict) -> None:
         return
     seen = _read_of(defect, _repeat_expected(db, row))
     if seen["text_note"] and not _blank_appended_twice(db, row, defect):
-        db.hub_defect_update(int(row["id"]), expect_state="created", expect_op=mine, state="unknown",
-                             import_json=dumps(seen), error=seen["text_note"])
+        db.hub_defect_update(int(row["id"]), expect_state="created", expect_op=mine, state="unknown", import_json=dumps(seen),
+                             verify_json=_with_difference(db, row, op, defect, row.get("verify_json")), error=seen["text_note"])
         return
     if _unconfirmed_content(db, row, op, mine, defect):
         return
@@ -984,15 +1021,18 @@ def _on_read(db: Database, row: dict, op: dict) -> None:
         return
     ids = ", ".join(str(t.get("hub_id") or t.get("issue_id")) for t in missing)
     if row.get("link_op_id") is None:
+        # содержимое этим чтением подтверждено: прежнее различие не остаётся ни на время привязки, ни после её отказа
+        checked = dumps(_without_reasons(row.get("verify_json")))
         blank = loads(row.get("blank_json"), {}) or {}
         item = dict(purpose="defect_link", request=link_request(str(row["hub_defect_id"]), missing, blank.get("groupId")),
                     hub_url=row["hub_url"], app_id=row.get("app_id"), project_id=int(row["project_id"]),
                     targets=targets, text=str(row.get("summary") or ""), key_extra=f"defect-row:{int(row['id'])}")
         try:
             db.hub_defect_advance(int(row["id"]), expect_state="created", expect_op=mine, item=item,
-                                  op_field="link_op_id", state="linking", error="")
+                                  op_field="link_op_id", state="linking", verify_json=checked, error="")
         except ValueError as e:
             db.hub_defect_update(int(row["id"]), expect_state="created", expect_op=mine, state="mismatch",
+                                 verify_json=checked,
                                  error=i18n._("не привязаны находки {ids}; привязка не поставлена: {error}", ids=ids,
                                               error=e))
         return
@@ -1014,8 +1054,10 @@ def _on_link(db: Database, row: dict, op: dict) -> None:
     if row["state"] != "linking" or row.get("link_op_id") != op["id"]:
         return
     mine = ("link_op_id", int(op["id"]))
+    # к привязке содержимое уже подтверждено чтением: различие, записанное прежней сборкой, итогом привязки не становится
+    checked = dumps(_without_reasons(row.get("verify_json")))
     if op["state"] == "done":  # привязка выполнена – переход в created и второе чтение одной транзакцией
-        _read_step(db, row, "linking", str(row["hub_defect_id"]), mine)
+        _read_step(db, row, "linking", str(row["hub_defect_id"]), mine, verify_json=checked)
         return
     if op["state"] == "failed":
         # привязка новой находки к готовому дефекту (ADR-0121 п. 5, строка без заготовки и создания): Hub определённо
@@ -1026,11 +1068,11 @@ def _on_link(db: Database, row: dict, op: dict) -> None:
                          "создайте дефект вручную по панели «Дефект для Hub» и нажмите «Отметить: дефект создан в Hub»")
                   if only_link else "")
         db.hub_defect_update(int(row["id"]), expect_state="linking", expect_op=mine,
-                             state="failed" if only_link else "mismatch",
+                             state="failed" if only_link else "mismatch", verify_json=checked,
                              error=i18n._("привязка находок отклонена: {error}", error=op.get("error") or i18n._("ошибка"))
                              + manual)
         return
-    db.hub_defect_update(int(row["id"]), expect_state="linking", expect_op=mine, state="unknown",
+    db.hub_defect_update(int(row["id"]), expect_state="linking", expect_op=mine, state="unknown", verify_json=checked,
                          error=i18n._("привязка находок: {error} – нажмите «Pull из Hub»",
                                       error=op.get("error") or i18n._("ответа нет")))
 
@@ -1038,14 +1080,15 @@ def _on_link(db: Database, row: dict, op: dict) -> None:
 def _blank_appended_twice(db: Database, row: dict, defect: dict) -> bool:
     """Hub дописал к отправленному описанию (текст и блок заготовки, dev30) ещё раз ровно блок заготовки: две границы
     мешают выделить текст, но описание равно отправленному плюс блок – создание подтверждается (ревью dev30, круг 2);
-    иное описание с двумя границами успехом не считается."""
+    иное описание с двумя границами успехом не считается. Дописанный блок, который Hub переписал сильнее канонической
+    формы, сверяется единицами текста (_appended_block_start, бэклог 109)."""
     create = db.hub_op(row["create_op_id"]) if row.get("create_op_id") else None
     sent = loads((create or {}).get("request_json"), {}).get("body")
     blank = str((loads(row.get("blank_json"), {}) or {}).get("description") or "")
     if not isinstance(sent, dict) or not blank.strip():
         return False
     description = str((defect or {}).get("description") or "")
-    start = block_start(description, blank)  # дописанный блок – блок заготовки с допуском переформатирования Hub (dev33)
+    start = _appended_block_start(description, blank)
     if start < 0:
         return False
     head = description[:start]  # до дописанного блока – отправленное: текст (с допуском нормализации) и
@@ -1055,9 +1098,186 @@ def _blank_appended_twice(db: Database, row: dict, defect: dict) -> bool:
     return head.endswith("\n") and update_content_new({**defect, "description": head[:-1]}, sent)
 
 
+def _appended_block_start(description: str, blank: str) -> int:
+    """Где в описании Hub начинается дописанный им блок заготовки; нет – -1. Сначала – допуск переформатирования Hub
+    (block_start, dev33), затем – единицы текста (block_units, ADR-0146): хвост от границы блока до конца описания равен
+    заготовке целиком. Слово, адрес ссылки, ячейка, порядок или лишняя строка – не тот блок."""
+    start = block_start(description, blank)
+    if start >= 0:
+        return start
+    wanted = block_units(blank)
+    if not wanted or wanted[0] != IMPORT_BOUNDARY:
+        return -1
+    # в самой заготовке граница может повторяться (ADR-0137), а в одном элементе описания их может быть несколько
+    left, end = wanted.count(IMPORT_BOUNDARY), len(description)
+    for start in reversed(_top_level_starts(description)):
+        left -= description_lines(description[start:end]).count(IMPORT_BOUNDARY)
+        if left <= 0:
+            return start if block_units(description[start:]) == wanted else -1
+        end = start
+    return -1
+
+
+CONTENT_PARTS = i18n.Labels({"summary": "заголовок", "text": "текст команды", "block": "служебный блок Hub",
+                             "description": "описание (начало служебного блока Hub не найдено)",
+                             "markup": "оформление описания, слова те же"})
+
+
+def content_difference(sent: dict, defect: dict, blank: str = "") -> dict:
+    """Что в прочитанном дефекте не совпало с отправленным (бэклог 108): {"parts": коды CONTENT_PARTS, "diff": различия
+    текстом}. Текст команды – строки выше границы служебного блока, блок – от неё до конца; сравнение то же, что у
+    подтверждения (update_content_new): строки без пустых и единицы текста блока. Строки границы в прочитанном нет или она в
+    повторе (дописанном Hub либо отправленном, ADR-0137) – где начинается блок, неизвестно: описание сравнивается целиком, ни
+    о тексте, ни о блоке отдельно не говорится.
+    Вызывается, когда содержимое не подтверждено: слова те же – значит, отличается оформление. blank – заготовка, повтор
+    которой создание допускает (_blank_appended_twice): сам по себе он не различие."""
+    label, parts, out = CONTENT_PARTS.get, [], []
+
+    def add(part: str, before: list[str], after: list[str]) -> None:
+        parts.append(part)
+        out.extend(unified_diff(before, after, fromfile=f"{i18n._('Отправлено')}: {label(part)}",
+                                tofile=f"{i18n._('Прочитано в Hub')}: {label(part)}", lineterm=""))
+
+    summary, seen_summary = str(sent.get("summary") or ""), str(defect.get("summary") or "")
+    if summary != seen_summary:
+        add("summary", [summary], [seen_summary])
+    mine, theirs = sent.get("description"), _without_repeat(sent.get("description"), defect.get("description"), blank)
+    lines, seen_lines = _reading_lines(mine), _reading_lines(theirs)
+    # граница, выше которой стоит сам отправленный блок, – от второго, дописанного блока: в первом её строку Hub изменил;
+    # блок от границы до конца тот же, что отправлен, – он и есть, а похожие строки выше – текст команды
+    end = seen_lines.index(IMPORT_BOUNDARY) if IMPORT_BOUNDARY in seen_lines else len(seen_lines)
+    same_block = block_units(mine)[len(_units_above(mine)):] == block_units(theirs)[len(_units_above(theirs)):]
+    head, seen_head = _command_lines(mine), _command_lines(theirs)
+    # отправлено несколько блоков, а границ прочитано меньше: первая на месте, только если текст команды выше неё тот же
+    fewer = seen_lines.count(IMPORT_BOUNDARY) < lines.count(IMPORT_BOUNDARY) and head != seen_head
+    if IMPORT_BOUNDARY in lines and (end == len(seen_lines) or fewer or
+                                     blank.strip() and not same_block and _holds_block(lines, seen_lines[:end])):
+        add("description", lines, seen_lines)  # строку границы Hub изменил или убрал
+        return {"parts": parts, "diff": "\n".join(out)}
+    if head != seen_head:
+        add("text", head, seen_head)
+    if not same_block:
+        add("block", *_block_texts(mine, theirs))
+    return {"parts": parts or ["markup"], "diff": "\n".join(out)}
+
+
+def _without_repeat(sent: Any, description: Any, blank: str) -> str:
+    """Прочитанное описание без дописанной Hub заготовки. Границ после этого меньше, чем отправлено, – последний блок был
+    не повтором, а самим отправленным, и описание остаётся целиком; кроме случая, когда отправленный блок стоит выше, а Hub
+    изменил в нём строку границы: выше повтора осталась хотя бы половина строк блока."""
+    text = str(description or "")
+    start = _appended_block_start(text, blank) if blank.strip() else -1
+    if start < 0:
+        return text
+    head, lines = text[:start], _reading_lines(sent)
+    if description_lines(head).count(IMPORT_BOUNDARY) >= description_lines(sent).count(IMPORT_BOUNDARY):
+        return head
+    return head if _holds_block(lines, _reading_lines(head)) else text
+
+
+def _holds_block(lines: list[str], seen: list[str]) -> bool:
+    """Среди прочитанных строк seen – хотя бы половина строк служебного блока из отправленных lines (граница не в счёт)."""
+    at = lines.index(IMPORT_BOUNDARY)
+    block = Counter(lines[at + 1:])
+    left = (Counter(seen) - Counter(lines[:at])) & block  # строки текста команды блоком не считаются
+    return bool(left) and 2 * left.total() >= block.total()
+
+
+def _reading_lines(description: Any) -> list[str]:
+    """Строки описания для показа различий: ячейки таблицы – через « | », пробелы нормализованы, пустых нет."""
+    return [line for line in (hub_ops.normalize_text(part) for part in description_for_reading(description)) if line]
+
+
+def _command_lines(description: Any) -> list[str]:
+    """Строки описания выше служебного блока Hub без пустых, пробелы нормализованы."""
+    lines = description_lines(description)
+    at = lines.index(IMPORT_BOUNDARY) if IMPORT_BOUNDARY in lines else len(lines)
+    return [line for line in (hub_ops.normalize_text(x) for x in lines[:at]) if line]
+
+
+def _units_above(description: Any) -> list[str]:
+    units = block_units(description)
+    return units[:units.index(IMPORT_BOUNDARY)] if IMPORT_BOUNDARY in units else units
+
+
+def difference_text(found: Any) -> str:
+    """Что не совпало – фразой для оператора; сведений нет (запись до 0.10.0.dev42) – ""."""
+    parts = [p for p in (found or {}).get("parts") or [] if p in CONTENT_PARTS]
+    # не совпали ещё и уровни или другие поля дефекта – «только» было бы неверно
+    if parts == ["block"] and not found.get("levels") and not found.get("other_fields"):
+        return i18n._("Отличается только служебный блок Hub: заголовок и текст команды совпали.")
+    return i18n._("Отличается: {parts}.", parts=", ".join(CONTENT_PARTS[p] for p in parts)) if parts else ""
+
+
+def _difference_labels() -> tuple[list[tuple[str, str]], list[str], str]:
+    """Подписи сравнения на нынешнем языке: пары заголовков (у записей до 0.10.0.dev42 – без названия части или об исходной
+    разметке), пометки ячейки и строки таблицы, строка об уровне."""
+    sent, seen = i18n._("Отправлено"), i18n._("Прочитано в Hub")
+    heads = [(sent, seen), (i18n._("Отправленное описание"), i18n._("Описание Hub")),
+             *((f"{sent}: {name}", f"{seen}: {name}") for name in CONTENT_PARTS.values())]
+    return [(f"--- {a}", f"+++ {b}") for a, b in heads], [i18n._("[ячейка]"), i18n._("[строка]")], i18n._(LEVEL_DIFF)
+
+
+def shown_difference(found: Any) -> str:
+    """Сохранённое сравнение (content_difference, _content_check) на нынешнем языке: подписи в нём записаны на языке чтения.
+    Строки самих описаний не меняются: пометки ячейки и строки таблицы бывают только в служебном блоке."""
+    diff = str((found or {}).get("diff") or "")
+    if not diff:
+        return ""
+    lines = diff.split("\n")
+    heads, marks, level = _difference_labels()
+    known_heads, known_marks, levels, block_heads = {}, {}, [], heads[2 + list(CONTENT_PARTS).index("block")]
+    for lang in i18n.LANGS:
+        with i18n.use(lang):
+            old_heads, old_marks, old_level = _difference_labels()
+        known_heads.update(zip(old_heads, heads, strict=True))
+        known_marks.update(zip(old_marks, marks, strict=True))
+        levels.append(re.compile("(.*)".join(map(re.escape, re.split(r"\{\w+\}", old_level)))))
+    starts = [i for i, pair in enumerate(zip(lines, lines[1:], strict=False)) if pair in known_heads]
+    for i in starts:
+        lines[i:i + 2] = known_heads[lines[i], lines[i + 1]]
+    first = min(starts, default=len(lines))
+    for i, line in enumerate(lines):
+        if i < first:  # уровни названы выше первого заголовка
+            values = next(filter(None, (pattern.fullmatch(line) for pattern in levels)), None)
+            lines[i] = level.format(field=values[1], sent=values[2], seen=values[3]) if values else line
+        elif i in starts:
+            in_block = (line, lines[i + 1]) == block_heads
+        elif in_block and line[1:] in known_marks:
+            lines[i] = line[0] + known_marks[line[1:]]
+    return "\n".join(lines)
+
+
 def _unconfirmed_content(db: Database, row: dict, op: dict, expect_op: tuple[str, int], defect: dict,
                          **fields: Any) -> bool:
     """Создание и привязка подтверждают сохранённый снимок, как PUT; несовпадение не назначает последствий."""
+    sent, found, confirmed = _content_check(db, row, defect)
+    if not found:
+        return False
+    error = " ".join(([i18n._("Приоритет или серьёзность не подтверждены чтением.")] if found.get("levels") else [])
+                     + ([] if confirmed else [i18n._("Заголовок или описание не подтверждены чтением.")]))
+    seen = _read_of(defect)
+    verification = _without_reasons(fields.pop("verify_json", row.get("verify_json")))
+    verification["confirmation"] = {"op_id": op["id"], "sent": sent, **found}
+    db.hub_defect_update(int(row["id"]), expect_state=row["state"], expect_op=expect_op,
+                         state="unconfirmed", verify_op_id=None, import_json=dumps(seen),
+                         verify_json=dumps(verification), error=error, **fields)
+    return True
+
+
+def _with_difference(db: Database, row: dict, op: dict, defect: dict, verify_json: Any) -> str:
+    """verify_json с тем, что не совпало, когда текст команды в ответе не выделен (границ служебного блока нет или блоки
+    разные): итог остаётся «неизвестно», а оператор видит причину (бэклог 108)."""
+    verification = _without_reasons(verify_json)
+    sent, found, _ = _content_check(db, row, defect)
+    if found:
+        verification["confirmation"] = {"op_id": op["id"], "sent": sent, **found}
+    return dumps(verification)
+
+
+def _content_check(db: Database, row: dict, defect: dict) -> tuple[dict, dict, bool]:
+    """Сверка прочитанного дефекта с отправленным снимком: (снимок, что не совпало – {} при полном совпадении, подтверждены
+    ли заголовок и описание)."""
     create = db.hub_op(row["create_op_id"]) if row.get("create_op_id") else None
     sent = loads((create or {}).get("request_json"), {}).get("body")
     if not isinstance(sent, dict):  # привязка: неизменяемая копия содержимого родителя на момент постановки
@@ -1066,39 +1286,18 @@ def _unconfirmed_content(db: Database, row: dict, op: dict, expect_op: tuple[str
     # сверяется всё отправленное описание целиком (ревью A4 31.10); текст – для показа различий
     command, _, _ = split_description(str(sent.get("description") or ""))
     expected = {**sent, "command_text": command}
+    # уровни и коды создания не подтверждены – не «done» и без отметок (ревью dev11 A3/B3)
     levels = level_diffs(sent, defect) if create is not None else []
-    if levels:  # уровни и коды создания не подтверждены – не «done» и без отметок (ревью dev11 A3/B3)
-        verification = loads(fields.pop("verify_json", row.get("verify_json")), {})
-        verification["confirmation"] = {"op_id": op["id"], "sent": sent, "diff": "\n".join(levels)}
-        db.hub_defect_update(int(row["id"]), expect_state=row["state"], expect_op=expect_op,
-                             state="unconfirmed", verify_op_id=None, import_json=dumps(_read_of(defect)),
-                             verify_json=dumps(verification),
-                             error=i18n._("Приоритет или серьёзность не подтверждены чтением."), **fields)
-        return True
-    if update_content_new(defect, expected):
-        return False
     # создание с 0.9.26.dev30 отправляет текст и блок заготовки (dev6–dev29 – только текст); если Hub сам допишет
     # к отправленному ровно блок заготовки, – дефект создан: иначе строка застряла бы в «не подтверждено» без пути
     # исправления (ревью 31.10). Лишние строки покажет сверка. Иное – не подтверждено.
-    if create is not None and _blank_appended_twice(db, row, defect):
-        return False
-    seen = _read_of(defect)
-    before = (str(sent.get("summary") or "") + "\n" + command).splitlines()
-    after = (seen["summary"] + "\n" + seen["command_text"]).splitlines()
-    diff = "\n".join(unified_diff(before, after, fromfile=i18n._("Отправлено"), tofile=i18n._("Прочитано в Hub"),
-                                  lineterm=""))
-    if not diff:  # текст совпал, но исходная подстрока блока Hub изменилась
-        diff = "\n".join(unified_diff(str(sent.get("description") or "").splitlines(),
-                                     str(defect.get("description") or "").splitlines(),
-                                     fromfile=i18n._("Отправленное описание"), tofile=i18n._("Описание Hub"),
-                                     lineterm=""))
-    verification = loads(fields.pop("verify_json", row.get("verify_json")), {})
-    verification["confirmation"] = {"op_id": op["id"], "sent": sent, "diff": diff}
-    db.hub_defect_update(int(row["id"]), expect_state=row["state"], expect_op=expect_op,
-                         state="unconfirmed", verify_op_id=None, import_json=dumps(seen),
-                         verify_json=dumps(verification), error=i18n._("Заголовок или описание не подтверждены чтением."),
-                         **fields)
-    return True
+    confirmed = update_content_new(defect, expected) or (create is not None and _blank_appended_twice(db, row, defect))
+    # не совпали и уровни, и содержимое – оператор видит то и другое (бэклог 108)
+    blank = str((loads(row.get("blank_json"), {}) or {}).get("description") or "") if create is not None else ""
+    found = {} if confirmed else content_difference(sent, defect, blank)
+    if levels:
+        found = {**found, "levels": True, "diff": "\n".join(x for x in (*levels, found.get("diff")) if x)}
+    return sent, found, confirmed
 
 
 def _conclude(db: Database, row: dict, op: dict, expect_op: tuple[str, int], state: str, note: str,
@@ -1119,7 +1318,10 @@ def _conclude(db: Database, row: dict, op: dict, expect_op: tuple[str, int], sta
                                     error=i18n._("appId ответа не совпал с приложением операции – нажмите «Pull из Hub»"),
                                     **fields)
     seen = _read_of(defect, _repeat_expected(db, row))
-    if seen["text_note"] and not _blank_appended_twice(db, row, defect):
+    if seen["text_note"] and _blank_appended_twice(db, row, defect):
+        seen = _read_of(defect)  # блок заготовки дописан второй раз: текст – до первой границы (ADR-0137)
+    if seen["text_note"]:
+        fields["verify_json"] = _with_difference(db, row, op, defect, fields.get("verify_json", row.get("verify_json")))
         return db.hub_defect_update(int(row["id"]), expect_state=row["state"], expect_op=expect_op,
                                     state="unknown", verify_op_id=None,
                                     import_json=dumps(seen), error=seen["text_note"], **fields)
@@ -1127,10 +1329,7 @@ def _conclude(db: Database, row: dict, op: dict, expect_op: tuple[str, int], sta
         return None
     if state == "done" and row.get("origin") != "import" and _unconfirmed_composition(db, row, op, expect_op, defect, **fields):
         return None
-    verification = loads(fields.pop("verify_json", row.get("verify_json")), {})
-    verification.pop("confirmation", None)
-    verification.pop("composition", None)
-    fields["verify_json"] = dumps(verification)
+    fields["verify_json"] = dumps(_without_reasons(fields.pop("verify_json", row.get("verify_json"))))
     create = db.hub_op(row["create_op_id"]) if row.get("create_op_id") else None
     sent_object = loads((create or {}).get("request_json"), {}).get("body")
     if sent_object:
@@ -1569,7 +1768,7 @@ def _on_recheck(db: Database, op: dict, first: dict) -> None:
 
 IMPORT_MAX = 20  # номеров дефектов Hub за одно «Занести из Hub»
 IMPORT_TYPE = "DEFECT_IMPORT"  # тип цели операции чтения занесения и сверки
-IMPORT_BOUNDARY = "Информация об объекте сканирования:"  # граница блока Hub в описании: единственная такая строка
+IMPORT_BOUNDARY = hub_block_version.BOUNDARY
 KIND_OF_TYPE = {"SAST": "SAST", "SCA_S": "SCA"}  # тип находки Hub -> вид дефекта; SCA_L и смешанный – не поддерживаются
 TYPE_OF_KIND = {kind: issue for issue, kind in KIND_OF_TYPE.items()}
 IMPORT_READ_FAILED = i18n.N_("чтение не удалось – повторите")
@@ -1638,6 +1837,7 @@ def import_item(row: dict, defect_id: str, sync: bool = False) -> dict:
 
 EMPTY_CELL = "(пусто)"
 CELL_MARK = "\x1f"  # начало ячейки в единицах сравнения: перенос строки из ячейки в ячейку – правка
+ROW_MARK = "\x02"  # начало строки таблицы, в которой есть ячейки: перенос ячейки из строки в строку – правка
 
 
 class _DescriptionLines(HTMLParser):
@@ -1701,11 +1901,13 @@ class _DescriptionLines(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list) -> None:
         if tag in ("td", "th"):
             self._cell_data = False
-        if tag == "tr":
+        # строку таблицы без <tr> Hub дописывает сам, в каждой части таблицы свою
+        if tag == "tr" or (tag in ("table", "thead", "tbody", "tfoot") and self._units):
             self._row_cells = 0
         elif tag in ("td", "th") and self._units:
             self._flush()
-            self.lines.append(CELL_MARK)
+            self.lines.extend([CELL_MARK] if self._row_cells else [ROW_MARK, CELL_MARK])
+            self._row_cells += 1
         elif tag in ("td", "th") and self._cells:
             self._cell_gap = self._row_cells > 0  # разделитель – перед текстом следующей ячейки, если он в той же строке
             self._row_cells += 1
@@ -1844,8 +2046,8 @@ def _same_lines(a: list[str], b: list[str]) -> bool:
 
 def description_units(value: Any) -> list[str]:
     """Описание единицами текста для сравнения служебного блока: абзац, строка после `<br>`, ячейка таблицы; пустых нет. Hub перекладывает
-    разметку (отступы между ячейками, абзац внутри ячейки, `<br>` вместо абзаца, выделение в строке), сравнение от этого не меняется.
-    Текст, адреса ссылок и то, в какой ячейке стоит значение, сравниваются полностью."""
+    разметку (отступы между ячейками, `tbody`, абзац внутри ячейки, `<br>` вместо абзаца, выделение в строке), сравнение от этого не меняется.
+    Текст, адреса ссылок и то, в какой ячейке и строке таблицы стоит значение, сравниваются полностью."""
     text = str(value or "")
     if "<" not in text:
         return [line for line in description_lines(text) if line]
@@ -2343,7 +2545,9 @@ def import_view(row: dict) -> dict:
         tone = "ok"
         if update_tone in ("warn", "err") or error or note:
             tone = "err" if update_tone == "err" else "warn"
-        return {**view_of, "text": " ".join(p for p in (update_text, error, note) if p), "tone": tone}
+        found = _update_difference(row)
+        return {**view_of, "text": " ".join(p for p in (update_text, error, note) if p), "tone": tone,
+                "differs": difference_text(found), "diff": shown_difference(found)}
     return view_of
 
 
@@ -2585,6 +2789,16 @@ def _block_lines(description: Any) -> list[str]:
     return [line for line in (hub_ops.normalize_text(part) for part in _below_boundary(description_for_reading(description))) if line]
 
 
+def _block_texts(base: Any, seen: Any) -> tuple[list[str], list[str]]:
+    """Служебные блоки двух описаний строками для показа различий: ячейки таблицы – через « | », без разметки HTML."""
+    old, new = _block_lines(base), _block_lines(seen)
+    if old == new:  # различие есть, а в строках для чтения его не видно: показывается по единицам
+        old, new = _below_boundary(description_units(base)), _below_boundary(description_units(seen))
+        names = {CELL_MARK: i18n._("[ячейка]"), ROW_MARK: i18n._("[строка]")}
+        old, new = [names.get(line, line) for line in old], [names.get(line, line) for line in new]
+    return old, new
+
+
 def _block_diff(row: dict, defect: dict) -> list[str]:
     """Различия служебного блока в Hub и принятого описания (ADR-0132: описание синхронизируется целиком): строки
     «− было», «+ стало». База – принятое состояние `confirmed_object_json`: его обновляет «Применить», поэтому повторный Pull
@@ -2595,11 +2809,7 @@ def _block_diff(row: dict, defect: dict) -> list[str]:
     base, seen = accepted.get("description"), (defect or {}).get("description")
     if _below_boundary(description_units(base)) == _below_boundary(description_units(seen)):
         return []
-    old, new = _block_lines(base), _block_lines(seen)
-    if old == new:  # различие есть, а в строках для чтения его не видно: показывается по единицам
-        old, new = _below_boundary(description_units(base)), _below_boundary(description_units(seen))
-        cell = i18n._("[ячейка]")
-        old, new = [line.replace(CELL_MARK, cell) for line in old], [line.replace(CELL_MARK, cell) for line in new]
+    old, new = _block_texts(base, seen)
     # всё, что примет «Применить», показывается целиком
     return [("− " if line[0] == "-" else "+ ") + line[2:] for line in ndiff(old, new) if line[:2] in ("- ", "+ ")]
 
@@ -2927,6 +3137,9 @@ def update_view(row: dict) -> tuple[str, str, bool]:
         return text, "", False
     refusals = "; ".join(str(x) for x in state.get("refusals") or [])
     diff = ", ".join(str(x) for x in state.get("diff") or [])
+    # заголовок и описание названы точнее – чем именно они отличаются (бэклог 108)
+    differs = difference_text(_update_difference(row))
+    fields = [str(x) for x in state.get("confirmation_diff") or [] if not differs or x not in ("summary", "description")]
     texts = {
         "preview": (i18n._("Обновление подготовлено: проверьте предпросмотр и нажмите «Push в Hub».")
                     + (f" {_sentence(note)}." if note else ""), "warn" if note else ""),
@@ -2937,18 +3150,19 @@ def update_view(row: dict) -> tuple[str, str, bool]:
                          "предпросмотр.", why=note), "warn"),
         "failed": (i18n._("Обновление не выполнено: {why}.", why=note), "err"),
         "unknown": (i18n._("Результат обновления неизвестен ({why}): нажмите «Сверить» – приложение прочитает дефект в "
-                           "Hub; повторно само не отправит.", why=note or i18n._("ответа нет")), "warn"),
+                           "Hub; повторно само не отправит.", why=note or i18n._("ответа нет"))
+                    + (f" {differs}" if differs else ""), "warn"),
         "confirming": (i18n._("Запись принята Hub, но подтверждающее чтение не удалось ({why}): нажмите «Повторить "
                               "чтение».", why=note or i18n._("ответа нет")), "warn"),
         "done": (i18n._("Обновлено в Hub: заголовок и текст – из сохранённого черновика."), "ok"),
         "done_diff": (i18n._("Обновлено в Hub; в дефекте отличаются и другие поля ({fields}) – проверьте в Hub.",
                              fields=diff), "warn"),
         "unconfirmed": (f"{_sentence(i18n._(UPDATE_UNCONFIRMED))}."
-                        + (i18n._(" Отличаются поля: {fields}.", fields=", ".join(state["confirmation_diff"]))
-                           if state.get("confirmation_diff") else ""), "warn"),
+                        + (i18n._(" Отличаются поля: {fields}.", fields=", ".join(fields)) if fields else "")
+                        + (f" {differs}" if differs else ""), "warn"),
         "observed_old": (i18n._("{text}: снова нажмите «Push в Hub».", text=_sentence(i18n._(UPDATE_OBSERVED_OLD))),
                          "warn"),
-        "unclear": (f"{_sentence(note or i18n._(UPDATE_UNCLEAR))}.", "warn"),
+        "unclear": (f"{_sentence(note or i18n._(UPDATE_UNCLEAR))}." + (f" {differs}" if differs else ""), "warn"),
     }
     text, tone = texts.get(phase, ("", ""))
     return text, tone, True
@@ -3393,18 +3607,32 @@ def hub_has_block(defect: dict | None) -> bool:
     return bool(hub) and IMPORT_BOUNDARY in description_lines(hub)
 
 
-def block_for_display(row: dict, defect: dict | None) -> tuple[str, str]:
+def block_for_display(row: dict, defect: dict | None, decision: Callable[[], dict | None] | None = None) -> tuple[str, str]:
     """Служебный блок Hub для карточки (dev30, ревью круг 2): (очищенная разметка, источник). Источник «hub» – блок
     из описания дефекта в Hub, выделенный как исходная подстрока; «blank» – блок заготовки, который уйдёт в описание
     при следующей записи (в Hub блока нет); «built» – то же, но блок собран приложением (ADR-0139); «» – блок не показывается: в Hub его нет и заготовки нет, либо блок в
-    описании Hub не выделяется (склеен с текстом) – тогда карточка показывает все строки описания Hub как есть."""
+    описании Hub не выделяется (склеен с текстом) – тогда карточка показывает все строки описания Hub как есть. decision –
+    нынешнее решение по набору, с которым подготовит блок «Push в Hub»; без него – записанное рядом с заготовкой."""
     if hub_has_block(defect):
         block, problem = hub_block(str((defect or {}).get("description") or ""))
         return (sanitize_hub_html(block), "hub") if block and not problem else ("", "")
     if not saved_blank_fits(row) or built_blank_outdated(row, defect):  # заготовка другого состава в описание не уйдёт – и не показывается
         return "", ""
-    built = (loads(row.get("blank_json"), {}) or {}).get("built_from_model") is True
-    return sanitize_hub_html(blank_for_send(row).block), "built" if built else "blank"
+    blank = loads(row.get("blank_json"), {}) or {}
+    known = decision() if decision is not None and row.get("kind") == "SCA" else blank.get("_block_target")
+    block = _retargeted(row, str(row.get("draft_command_text") or ""), str(blank.get("description") or ""), known).block
+    return sanitize_hub_html(block), "built" if blank.get("built_from_model") is True else "blank"
+
+
+def block_text_note(row: dict, defect: dict | None, decision: Callable[[], dict | None]) -> str:
+    """Предупреждение карточки у служебного блока Hub, в том числе после записи: версия в тексте дефекта не распознана, их
+    несколько или она расходится с готовым решением. То же, что в предпросмотре; сказать нечего или не SCA – ""."""
+    if row.get("kind") != "SCA":
+        return ""
+    block = block_for_write(row, defect)[0]
+    if not hub_block_version.has_version_places(block):
+        return ""
+    return hub_block_version.text_note(decision(), str(row.get("draft_command_text") or ""))
 
 
 _SAFE_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr", "div", "span", "table", "thead", "tbody",
@@ -3824,7 +4052,7 @@ def with_where(db: Database, row: dict, defect: dict | None, prep: dict) -> dict
     return prep
 
 
-def _prepared(prepare: Callable[[dict], dict], row: dict) -> dict:
+def prepared(prepare: Callable[[dict], dict], row: dict) -> dict:
     """Подготовка обновления маршрутом (prepare) – {refusals, warnings, kind, summary, command_text, targets,
     number_keys, fingerprint, anchor, tx_check}; отказ подготовки – отказ п. 2 с причиной."""
     try:
@@ -3892,7 +4120,7 @@ def request_put(db: Database, row: dict, *, generation: str, shown: str, prep: d
     if (state.get("phase") != "preview" or row.get("update_op_id") or str(state.get("generation")) != str(generation)
             or text_hash(raw) != str(shown or "")):
         raise ValueError(i18n._(UPDATE_SHOWN_CHANGED))
-    problem = _prep_problem(state, with_where(db, row, state.get("first"), _prepared(lambda _row: prep, row)))
+    problem = _prep_problem(state, with_where(db, row, state.get("first"), prepared(lambda _row: prep, row)))
     if problem:
         raise ValueError(i18n._("Обновление не отправлено: {why}. Нажмите «Отменить» в предпросмотре, затем снова "
                                 "«Push в Hub» – приложение подготовит новый предпросмотр.", why=problem))
@@ -4071,7 +4299,7 @@ def _blank_step(db: Database, row: dict, op: dict, state: dict, defect: dict, cl
         return False, i18n._(BLOCK_COMPOSITION)
     if state.get("blank_tried") or saved_blank_fits(row) or hub_has_block(defect):
         return False, ""
-    prep = _prepared(prepare, row)
+    prep = prepared(prepare, row)
     if prep["refusals"] or db.on_connection(lambda c: update_hub_problems(c, row, defect, prep))[0]:
         return False, ""
     # в тексте уже есть раздел «Где исправлять» (ADR-0134): он заменяет блок, заготовка не запрашивается. Иначе каждый Push
@@ -4261,7 +4489,9 @@ def _preview_from(db: Database, row: dict, op: dict, state: dict, prepare, defec
                   extra_warnings: list[str] | None = None, **fields: Any) -> None:
     """Предпросмотр по прочитанному дефекту (шаг 1 после чтения или после заготовки): проверки п. 2, описание с
     блоком, кандидат PUT; preview, refused или cancelled. fields – поля строки той же записью (blank_json)."""
-    prep = with_where(db, row, defect, _prepared(prepare, row))
+    prep = with_where(db, row, defect, prepared(prepare, row))
+    if "blank_json" in fields and prep.get("block_target"):  # новая заготовка – с тем же снимком набора, что у создания
+        fields["blank_json"] = dumps({**loads(fields["blank_json"], {}), "_block_target": prep["block_target"]})
     hub_refusals, hub_warnings = db.on_connection(lambda c: update_hub_problems(c, row, defect, prep))
     refusals = list(prep["refusals"]) + hub_refusals
     block, block_note, problem, description = "", "", "", ""
@@ -4270,7 +4500,7 @@ def _preview_from(db: Database, row: dict, op: dict, state: dict, prepare, defec
         # описание – текст приложения и следом служебный блок Hub (dev30): исходная подстрока блока из Hub или блок
         # заготовки, если в Hub его нет (у дефектов, созданных до dev30 только текстом, блок добавляется)
         block, block_note = block_for_write(row, defect)
-        block_version = hub_block_version.for_defect(str(row.get("kind") or ""), prep["command_text"], block)
+        block_version = _block_with_target(row, prep, block)
         block = block_version.block
         description, problem = update_description(prep["command_text"], block)
         # текст не правили, а в описании Hub есть граница блока (даже склеенная с текстом) – описание Hub как есть
@@ -4353,14 +4583,14 @@ def _on_update_read2(db: Database, row: dict, op: dict, state: dict, prepare) ->
     if changed:
         stale(i18n._("дефект в Hub изменился после предпросмотра (поля: {fields})", fields=", ".join(changed)))
         return
-    prep = with_where(db, row, defect, _prepared(prepare, row))
+    prep = with_where(db, row, defect, prepared(prepare, row))
     problem = _prep_problem(state, prep)
     if problem:
         stale(problem)
         return
     # описание – текст приложения и следом блок Hub (dev30): тот же блок, что показал предпросмотр, иначе – заново
     block, block_note = block_for_write(row, defect)
-    block_version = hub_block_version.for_defect(str(row.get("kind") or ""), prep["command_text"], block)
+    block_version = _block_with_target(row, prep, block)
     block = block_version.block
     if block != str(state.get("block") or ""):
         stale(i18n._("блок Hub в описании изменился после предпросмотра – подготовьте обновление заново"))
@@ -4471,8 +4701,21 @@ def _on_update_confirm(db: Database, row: dict, op: dict, state: dict, prepare) 
         _update_success(db, row, op, state, defect, observed)
         return
     _update_step(db, row, op, {**state, "phase": "unconfirmed", "step": "", "note": i18n._(UPDATE_UNCONFIRMED),
+                               "content_difference": _sent_difference(state, defect),
                                "confirmation_diff": _changed_fields(state.get("sent_object") or {}, defect)},
                  import_json=observed)
+
+
+def _sent_difference(state: dict, defect: dict) -> dict:
+    """content_difference для «Push в Hub»: заголовок и описание подтверждены, отличаются другие поля – {}. Описание,
+    которое Hub хранил как есть (текст не правили), подтверждается побайтно (update_confirmed_fields)."""
+    sent = state.get("sent") or {}
+    kept = str(sent.get("description") or "") == str((state.get("base") or {}).get("description") or "")
+    same = str(defect.get("description") or "") == str(sent.get("description") or "")
+    if update_content_new(defect, sent) and (same or not kept):
+        return {}
+    others = set(_changed_fields(state.get("sent_object") or defect, defect)) - {"summary", "description"}
+    return {**content_difference(sent, defect), **({"other_fields": True} if others else {})}
 
 
 def _on_update_verify(db: Database, row: dict, op: dict, state: dict, prepare) -> None:
@@ -4486,7 +4729,7 @@ def _on_update_verify(db: Database, row: dict, op: dict, state: dict, prepare) -
         return
     observed = _observed(row, defect, str(op.get("closed_at") or ""))
     if _read_of(defect, block_repeated((state.get("sent") or {}).get("description")))["text_note"]:
-        _update_step(db, row, op, {**state, "phase": "unknown", "step": "",
+        _update_step(db, row, op, {**state, "phase": "unknown", "step": "", "content_difference": _sent_difference(state, defect),
                                    "note": i18n._("текст команды не выделен при сверке; исход записи по-прежнему "
                                                   "неизвестен")},
                      import_json=observed)
@@ -4500,7 +4743,8 @@ def _on_update_verify(db: Database, row: dict, op: dict, state: dict, prepare) -
     note = (i18n._(UPDATE_OBSERVED_OLD) if old else
             i18n._("{what} (отличаются поля: {fields})", what=i18n._(UPDATE_UNCLEAR), fields=", ".join(changed)))
     put_op = state.get("put_op_id")
-    _update_step(db, row, op, {**state, "phase": "observed_old" if old else "unclear", "step": "", "note": note},
+    _update_step(db, row, op, {**state, "phase": "observed_old" if old else "unclear", "step": "", "note": note,
+                               "content_difference": _sent_difference(state, defect)},
                  resolve=[(int(put_op), "failed", i18n._("сверка чтением: {note}", note=note))] if put_op else (),
                  import_json=observed)
 

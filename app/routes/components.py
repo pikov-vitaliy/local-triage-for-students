@@ -57,8 +57,14 @@ NOTICES = i18n.Labels({
     "filter_deleted": "Сохранённый отбор удалён.",
 })
 PROBLEMS = i18n.Labels({
-    "task_empty": "В выгрузке нет находок SCA Security: собирать задание не из чего.",
+    # не «находок нет»: они могут быть, но внутренние имена и имена без уточнения в задание не входят
+    "task_empty": "Компонентов для нового задания в текущей выгрузке нет.",
+    "no_task": "Задание ещё не собрано: сначала соберите его.",
     "task_gone": "Задание устарело: состав проекта изменился, соберите задание заново.",
+    "task_gone_empty": "Задание устарело: состав проекта изменился, а компонентов для нового задания в текущей "
+                       "выгрузке нет.",
+    "task_replaced": "Это задание заменено новым. Работайте по новому на вкладке «Компоненты»: запустите исследование "
+                     "через предпросмотр или скачайте ZIP и загрузите ответ.",
     "research_profile": "Исследование провайдером недоступно: выберите для проекта или приложения включённый профиль "
                         "«API чат-завершений» или «Anthropic Messages API» с назначением «исследование» – на странице "
                         "«Провайдеры моделей».",
@@ -89,17 +95,52 @@ PROBLEMS = i18n.Labels({
 })
 
 
+#: чем заменить совет собрать задание, когда в текущей выгрузке собирать его не из чего
+NOTHING_TO_BUILD = {"task_gone": "task_gone_empty", "answers_no_task": "task_empty", "no_task": "task_empty"}
+
+
+def _task_actual(request: Request, project_id: int) -> bool:
+    """Есть действующее задание, и состав проекта с ним не разошёлся."""
+    task = db_of(request).current_task(project_id)
+    return task is not None and db_of(request).task_composition_current(project_id, task["id"])
+
+
+def _problem(request: Request, project_id: int, code: str) -> str:
+    """Текст отказа по коду. Собрать задание советует, только если сборка возможна: иначе сообщение спорило бы со
+    страницей, где кнопки сборки нет (бэклог 129). К новому заданию отправляет, только пока оно само актуально."""
+    if code == "task_replaced" and not _task_actual(request, project_id):
+        code = "task_gone"
+    if code in NOTHING_TO_BUILD and not _live_rows(db_of(request), project_id,
+                                                   settings_of(request).sca_internal_prefixes):
+        code = NOTHING_TO_BUILD[code]
+    return PROBLEMS.get(code, "")
+
+
+def _gone_code(db: Database, project_id: int, task_pk: int) -> str:
+    """Почему задание task_pk не действует: собрано другое (сборка ещё раз ничего не изменит – она вернёт то же новое
+    задание) или состав проекта разошёлся с действующим."""
+    task = db.current_task(project_id)
+    return "task_replaced" if task is not None and task["id"] != task_pk else "task_gone"
+
+
 def _wants_json(request: Request) -> bool:
     return "application/json" in request.headers.get("accept", "")
 
 
-def _notice(request: Request) -> tuple[str, str]:
+def _notice(request: Request, project_id: int) -> tuple[str, str]:
     """Сообщение и ошибка из адреса страницы: коды известны, лишние игнорируются."""
     codes = {item for item in (request.query_params.get("ok", ""), request.query_params.get("err", "")) if item}
     count = request.query_params.get("n", "")
     number = int(count) if count.isdigit() else 0
     ok = NOTICES.get(request.query_params.get("ok", ""), "")
-    error = PROBLEMS.get(request.query_params.get("err", ""), "")
+    code = request.query_params.get("err", "")
+    if code == "task_gone" and _task_actual(request, project_id):
+        code = ""  # адрес с прежним отказом открыт после «Обновить задание»: совет уже выполнен
+    if code in ("no_task", "answers_no_task") and db_of(request).current_task(project_id) is not None:
+        code = ""  # то же после первой сборки: задание уже есть, а устарело ли оно, говорит сама страница
+    if code == "task_empty" and _live_rows(db_of(request), project_id, settings_of(request).sca_internal_prefixes):
+        code = ""  # и после новой выгрузки: компоненты для задания появились
+    error = _problem(request, project_id, code)
     return (ok.format(n=number) if ok and number else ok), (error if codes else "")
 
 
@@ -137,11 +178,13 @@ def _sources(db: Database, project_id: int, prefixes: Iterable[str] = ()) -> tup
     Состав при этом не сохраняется – задание по-прежнему собирает человек, а страница только показывает."""
     task = db.current_task(project_id)
     live = {item["input_ref"]: item for item in _live_rows(db, project_id, prefixes)}
-    saved = {row["input_ref"] for row in db.task_rows(task["id"])} if task is not None else set()
+    saved = {row["input_ref"]: research.comparable(row) for row in db.task_rows(task["id"])} if task is not None else {}
     rows: dict[str, dict] = {}
     for ref, item in live.items():
         rows[ref] = {**item, "task_id": task["task_id"] if ref in saved else "", "task_state": "current",
-                     "live": True, "in_task": ref in saved, "export_missing": False}
+                     "live": True, "in_task": ref in saved, "export_missing": False,
+                     # строка в задании есть, но уже не та: другие уязвимости или кандидат исправления
+                     "task_changed": ref in saved and saved[ref] != research.comparable(item)}
     for older in db.tasks(project_id):  # новые задания первыми: по строке видна та, что её сняла последней
         for row in db.task_rows(older["id"]):
             rows.setdefault(row["input_ref"], {**row, "task_id": older["task_id"], "task_state": "superseded",
@@ -209,28 +252,45 @@ def views(db: Database, project_id: int, prefixes: Iterable[str] = ()) -> tuple[
     return [{**research.row_view(source, research_rows.get(source["input_ref"]),
                                  decisions.get(source["input_ref"]), source["task_state"]),
              "live": source["live"], "in_task": source["in_task"], "export_missing": source["export_missing"],
-             "archived": bool(source.get("archived")),
+             "archived": bool(source.get("archived")), "task_changed": bool(source.get("task_changed")),
              "defects": defects.get(source["input_ref"], []),
              "in_defect": defect_links.in_defect(defects.get(source["input_ref"], []))}
             for source in sources], task
 
 
-def task_view(db: Database, project_id: int, task: dict | None) -> dict | None:
-    """Действующее задание для шапки страницы: строки, исследовано, решений, номер ревизии."""
+def task_state(db: Database, project_id: int, task: Mapping[str, Any]) -> str:
+    """Состояние действующего задания для оператора. В базе оно «текущее» и после новой выгрузки или принятия
+    состояния Hub, поэтому состав сверяется тем же отпечатком, что и перед каждой отправкой провайдеру: задание,
+    которое отправка отклонит, страница текущим не называет."""
+    return "current" if db.task_composition_current(project_id, task["id"]) else "superseded"
+
+
+def task_view(db: Database, project_id: int, task: dict | None, rows: Iterable[dict] = ()) -> dict | None:
+    """Действующее задание для шапки страницы: состояние, строки, исследовано, решений, номер ревизии. rows – строки
+    раздела (views): по ним – чем состав проекта отличается от задания."""
     if task is None:
         return None
     research_rows = db.research(project_id)
     decisions = db.decisions(project_id)
     refs = {row['input_ref'] for row in db.task_rows(task['id'])}
     revisions = [int(item["revision"]) for ref,item in research_rows.items() if ref in refs]
-    return {**task, "researched": len(refs & research_rows.keys()), "decided": len(refs & decisions.keys()),
+    live = [row for row in rows if row["live"]]
+    changes = {"added": sum(1 for row in live if not row["in_task"]),
+               "changed": sum(1 for row in live if row["task_changed"]),
+               "removed": len(refs - {row["input_ref"] for row in live})}
+    state = task_state(db, project_id, task)
+    return {**task, "state": state, "outdated": state != "current", "changes": changes,
+            "researched": len(refs & research_rows.keys()), "decided": len(refs & decisions.keys()),
             "revisions": max(revisions) if revisions else 0}
 
 
-def task_history(db: Database, project_id: int) -> list[dict]:
-    """Прежние задания: подпись, число строк, состояние и время, когда они перестали быть актуальными."""
-    return [{key: task.get(key, "") for key in ("id", "task_id", "state", "row_count", "created_at",
-                                                "superseded_at", "imported_at", "manifest_sha256")}
+def task_history(db: Database, project_id: int, shown: Mapping[str, Any] | None) -> list[dict]:
+    """Прежние задания: подпись, число строк, состояние и время, когда они перестали быть актуальными. shown –
+    задание из шапки (task_view): в истории у него то же состояние, что в шапке."""
+    states = {shown["id"]: shown["state"]} if shown else {}
+    return [{**{key: task.get(key, "") for key in ("id", "task_id", "state", "row_count", "created_at",
+                                                   "superseded_at", "imported_at", "manifest_sha256")},
+             "state": states.get(task["id"], task["state"])}
             for task in db.tasks(project_id)]
 
 
@@ -378,14 +438,17 @@ def list_context(request: Request, project: dict, *, error_report: dict | None =
     page, pages, total, shown = w["page"], w["pages"], w["total"], w["rows"]
     # балл CVSS строки по выбранной версии шкалы (ADR-0096 пп. 3–6) – для столбца «Публичные уязвимости»
     shown = [{**r, "score_view": research.row_score(r, filters["cvss_ver"])} for r in shown]
-    ok_message, notice_error = _notice(request)
+    ok_message, notice_error = _notice(request, pid)
     base = w["params"]
+    shown_task = task_view(db, pid, task, rows)
     from app.package_transition import pending_count
     return {"project": project, "imp": db.latest_import(pid), "counts": db.count_findings(pid),
             "identity_pending": pending_count(db, project, settings_of(request).hub_url),
             "identity_known": bool(project.get("identity_rev")) or db.identity_known(pid) > 0,
-            "stats": db.review_stats(pid), "task": task_view(db, pid, task),
-            "task_history": task_history(db, pid), "filters": filters, "worklist": w,
+            "stats": db.review_stats(pid), "task": shown_task,
+            # есть ли из чего собрать задание: без строк выгрузки сборка отклоняется (build_task), кнопки её не предлагают
+            "can_build": any(row["live"] for row in rows),
+            "task_history": task_history(db, pid, shown_task), "filters": filters, "worklist": w,
             "filters_url": query(base), "prev_url": f"?{query(base, page=page - 1)}" if page > 1 else "",
             "next_url": f"?{query(base, page=page + 1)}" if page < pages else "",
             "page": page, "pages": pages, "total": total, "shown": len(shown), "rows": shown,
@@ -503,7 +566,7 @@ def detail_context(request: Request, project: dict, input_ref: str, *, form: dic
     from app.routes.capec import component_context
     capec_context = component_context(request,pid,row)
     decision = history[0] if history else None
-    ok_message, notice_error = _notice(request)
+    ok_message, notice_error = _notice(request, pid)
     if form is None:
         form = research.decision_form(research.decision_view(decision) or {}, int(decision["revision"]) if decision else 0,
                                       input_sig=row["input_sig"], research_sig=row["answer_sig"],
@@ -535,7 +598,9 @@ def detail_context(request: Request, project: dict, input_ref: str, *, form: dic
             "research": {"revision": row["revision"], "answer_sig": row["answer_sig"],
                          "imported_at": row["imported_at"], "validator_version": row['validator_version'],
                          "manifest_sha256": (task or {}).get("manifest_sha256", ""),
-                         "task_id": row["task_id"], "task_state": row["task_state"],
+                         # задание строки – действующее: его состояние, а не строки; прежнее задание – «устарело»
+                         "task_id": row["task_id"],
+                         "task_state": (task_state(db, pid, task) if task and row["live"] else row["task_state"]),
                          "source": _revision_source(db, pid, input_ref)},
             "identity": row["identity"], "latest": row["latest"], "support": row["support"],
             "update_status": row["update_status"], "findings": row["findings"],
@@ -687,7 +752,7 @@ async def build_task(request: Request, project_id: int):
         # состав сменился между чтением строк и записью: прежнее задание и его строки остаются в силе
         log.info("component research task for project %d refused: the composition changed", project_id)
         if _wants_json(request):
-            return JSONResponse({"detail": PROBLEMS["task_gone"]}, status_code=409)
+            return JSONResponse({"detail": _problem(request, project_id, "task_gone")}, status_code=409)
         return redirect(f"/projects/{project_id}/components?err=task_gone")
     log.info("component research task for project %d: %s, rows %d", project_id, created["task_id"], len(rows))
     return redirect(f"/projects/{project_id}/components?ok=task&n={len(rows)}")
@@ -813,7 +878,7 @@ def research_one_view(request: Request, project: dict, row: Mapping[str, Any], t
         why = i18n._("Профиль исследования не выбран или не годится: выберите его на вкладке «Компоненты», блок "
                      "«Исследование провайдером».")
     elif run is not None:
-        why = i18n._("По проекту идёт получение №{id}: дождитесь его конца.", id=run["id"])
+        why = i18n._("По проекту идёт исследование компонентов №{id}: дождитесь его конца.", id=run["id"])
     else:
         why = ""
     return {"can": not why, "why": why, "profile": profile, "run": run}
@@ -893,7 +958,7 @@ async def research_preview(request: Request, project_id: int):
         db, settings = db_of(request), settings_of(request)
         task = db.current_task(project_id)
         if task is None:
-            return redirect(f"/projects/{project_id}/components?err=task_empty")
+            return redirect(f"/projects/{project_id}/components?err=no_task")
         profile = research_profile(db, settings, project)
         if profile is None:
             return redirect(f"/projects/{project_id}/components?err=research_profile")
@@ -957,8 +1022,10 @@ async def research_start(request: Request, project_id: int):
         if not confirmed:
             return redirect(f"/projects/{project_id}/components?err=research_confirm")
         task = db.current_task(project_id)
+        if task is None:
+            return redirect(f"/projects/{project_id}/components?err=no_task")
         profile = research_profile(db, settings, project)
-        if task is None or profile is None:
+        if profile is None:
             return redirect(f"/projects/{project_id}/components?err=research_profile")
         if selection not in SELECTION_LABELS or selection == "followup":  # как в предпросмотре (ревью Codex, круг 32)
             return redirect(f"/projects/{project_id}/components?err=research_selection")
@@ -992,7 +1059,7 @@ async def research_start(request: Request, project_id: int):
         except SelectionChanged:  # выбор стал другим между чтением строк и записью согласия
             return redirect(f"/projects/{project_id}/components?err=research_changed")
         except TaskSuperseded:
-            return redirect(f"/projects/{project_id}/components?err=task_gone")
+            return redirect(f"/projects/{project_id}/components?err={_gone_code(db, project_id, task['id'])}")
         except RuntimeError:
             return redirect(f"/projects/{project_id}/components?err=research_running")
         request.app.state.research.start(run["id"])
@@ -1020,7 +1087,7 @@ def research_run_page(request: Request, project_id: int, run_id: int):
     live = request.app.state.research.live(run_id)
     if live:
         live["text"] = tools_text(live["tools"], live["sends"])
-    ok_message, notice_error = _notice(request)
+    ok_message, notice_error = _notice(request, project_id)
     try:  # расход получения – сумма по строкам (сколько обращений и токенов ушло)
         usage = {k: int(v) for k, v in (json.loads(run.get("usage_json") or "{}") or {}).items() if isinstance(v, (int, float))}
     except ValueError:
@@ -1117,11 +1184,15 @@ async def research_resume(request: Request, project_id: int, run_id: int):
             raise HTTPException(status_code=404, detail=i18n._("Получение не найдено."))
         task = db.current_task(project_id)
         if task is None or task["id"] != run["task_id"]:
-            return redirect(f"/projects/{project_id}/components/research/{run_id}?err=task_gone")
+            return redirect(f"/projects/{project_id}/components/research/{run_id}?err="
+                            + _gone_code(db, project_id, run["task_id"]))
         if consent_language_changed(db, run):
             return redirect(f"/projects/{project_id}/components/research/{run_id}?err=research_language")
         try:
             db.resume_research_run(run_id)
+        except TaskSuperseded:  # состав проекта изменился: исполнитель всё равно остановился бы перед отправкой
+            return redirect(f"/projects/{project_id}/components/research/{run_id}?err="
+                            + _gone_code(db, project_id, run["task_id"]))
         except RuntimeError as e:
             return redirect(f"/projects/{project_id}/components/research/{run_id}?err=research_resume&why="
                             + str(e)[:120])
@@ -1168,7 +1239,8 @@ async def research_requeue(request: Request, project_id: int, run_id: int):
             pair = db.start_followup_research(run_id, include_unknown=include_unknown,
                                               consent_key=f"{token}:{int(include_unknown)}")
         except TaskSuperseded:
-            return redirect(f"/projects/{project_id}/components/research/{run_id}?err=task_gone")
+            return redirect(f"/projects/{project_id}/components/research/{run_id}?err="
+                            + _gone_code(db, project_id, run["task_id"]))
         except RuntimeError:
             return redirect(f"/projects/{project_id}/components/research/{run_id}?err=research_running")
         if pair is None:
@@ -1208,7 +1280,7 @@ def task_manifest(request: Request, project_id: int):
     db = db_of(request)
     task = db.current_task(project_id)
     if task is None:
-        raise HTTPException(status_code=404, detail=PROBLEMS["task_empty"])
+        raise HTTPException(status_code=404, detail=_problem(request, project_id, "no_task"))
     rows = db.task_rows(task["id"])
     return JSONResponse(research.manifest(task, rows, task["created_at"]))
 
@@ -1231,7 +1303,8 @@ async def download_kit(request: Request, project_id: int, task_id: str):
     if task is None:
         raise HTTPException(status_code=404, detail=i18n._("Задание не найдено."))
     if task["state"] != "current":
-        raise HTTPException(status_code=409, detail=PROBLEMS["task_gone"])
+        raise HTTPException(status_code=409, detail=_problem(request, project_id,
+                                                             _gone_code(db, project_id, task["id"])))
     rows = db.task_rows(task["id"])
     body = await run_in_threadpool(research.kit, task, rows, task["created_at"])
     name = research.ZIP_NAME.format(task_id=task["task_id"])
@@ -1253,9 +1326,10 @@ async def import_answers(request: Request, project_id: int):
     task = db.current_task(project_id)
     if task is None:
         if _wants_json(request):
-            return JSONResponse({"detail": PROBLEMS["answers_no_task"], "ok": False,
-                                 "errors": [{"code": "SCA-T002", "path": "task_id",
-                                             "message": PROBLEMS["answers_no_task"]}]}, status_code=409)
+            message = _problem(request, project_id, "answers_no_task")
+            return JSONResponse({"detail": message, "ok": False,
+                                 "errors": [{"code": "SCA-T002", "path": "task_id", "message": message}]},
+                                status_code=409)
         return redirect(f"/projects/{project_id}/components?err=answers_no_task")
     rows = db.task_rows(task["id"])
     report = await run_in_threadpool(research.check_answer, raw, task, rows)
@@ -1272,10 +1346,11 @@ async def import_answers(request: Request, project_id: int):
         # между проверкой и записью сменилась выгрузка или собрано другое задание: ответ уже не по тому составу
         log.info("component research answer discarded for project %d: task %s is not current",
                  project_id, task["task_id"])
+        message = _problem(request, project_id, _gone_code(db, project_id, task["id"]))
         if _wants_json(request):
-            return JSONResponse({"detail": PROBLEMS["task_gone"], "ok": False, "errors": [
-                {"code": "SCA-T002", "path": "task_id", "message": PROBLEMS["task_gone"]}]}, status_code=409)
-        return list_response(request, project, error=PROBLEMS["task_gone"], status_code=409)
+            return JSONResponse({"detail": message, "ok": False, "errors": [
+                {"code": "SCA-T002", "path": "task_id", "message": message}]}, status_code=409)
+        return list_response(request, project, error=message, status_code=409)
     log.info("component research answer for project %d: %d new revisions, %d unchanged", project_id, saved["saved"],
              saved["unchanged"])
     if _wants_json(request):
@@ -1427,8 +1502,14 @@ async def apply_decisions(request: Request, project_id: int):
 
 
 def _report_rows(db: Database, project: dict, prefixes: Iterable[str] = ()) -> tuple[list[dict], dict | None]:
-    """Строки для отчёта: исследованные (неисследованной строке нечего сообщать) и действующее задание."""
+    """Строки для отчёта: исследованные (неисследованной строке нечего сообщать) и действующее задание с тем же
+    состоянием, что на странице. У строки текущей выгрузки состояние задания – как в её карточке (detail_context);
+    в самих views оно остаётся «current»: там по нему отмечаются строки прежних заданий."""
     rows, task = views(db, project["id"], prefixes)
+    if task is not None:
+        state = task_state(db, project["id"], task)
+        task = {**task, "state": state}
+        rows = [{**item, "task_state": state} if item["live"] else item for item in rows]
     return [item for item in rows if item["researched"]], task
 
 

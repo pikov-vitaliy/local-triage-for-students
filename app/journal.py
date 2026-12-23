@@ -126,7 +126,7 @@ def call_sample(c, run_id, duration):
 
 def eta_median(db, run_id):
     """Медиана времени ответа модели без загрузки (не среднее): отдельный очень долгий ответ не сдвигает оценку.
-    Меньше трёх замеров – оценки нет. Медленные ответы и первый ответ после загрузки модели в выборку не попадают
+    Меньше трёх замеров – оценки нет. Медленные ответы и первый после автоматической перезагрузки модели в выборку не попадают
     (app/triage.py передаёт это через Database.finish_item)."""
     row = db._one('SELECT payload_json FROM run_journal WHERE run_id=?', (run_id,))
     samples = json.loads(row['payload_json']).get('model_durations', []) if row else []

@@ -160,6 +160,12 @@ def status(entry: dict, repos_root: Path) -> dict:
     return {"phase": "missing", "folders": []}
 
 
+def active_downloads() -> dict[str, str]:
+    """Примеры, которые скачиваются или ждут очереди: {id: fetching | queued}. Диск и каталог не читаются."""
+    with _STATE_LOCK:
+        return {key: value["phase"] for key, value in _STATE.items() if value["phase"] in ("queued", "fetching")}
+
+
 def _set_state(example_id: str, phase: str | None, message: str = "") -> None:
     with _STATE_LOCK:
         if phase is None:

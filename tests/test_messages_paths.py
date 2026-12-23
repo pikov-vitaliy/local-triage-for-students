@@ -309,6 +309,78 @@ def test_run_question_and_reanalysis_go_through_messages_api(web, external_loopb
         assert not fake.violations, fake.violations
 
 
+@pytest.mark.parametrize("total, page_max, position, pages, state", [
+    (26, 1000, 3, ["/v1/models"], "done"),
+    (26, 1000, 25, ["/v1/models", "/v1/models?limit=1000"], "done"),
+    (60, 50, 59, ["/v1/models", "/v1/models?limit=1000"], "done"),  # список неполный – прогон идёт
+    (26, 1000, None, ["/v1/models", "/v1/models?limit=1000"], "error")])  # список весь, модели нет
+def test_run_stops_only_when_the_whole_list_lacks_the_model(web, external_loopback, total, page_max, position, pages, state):
+    db = web.app.state.db
+    names = [f"m{i}" for i in range(total)]
+    if position is not None:
+        names[position] = "flash-model"
+    with FakeMessagesApi(tls=True, models=names) as fake:
+        fake.page_max = page_max
+        pid, _profile = messages_project(web, fake)
+        fake.default_answer = verdict_answer("false_positive")
+        before = len(fake.requests)
+        run = wait_run(web, start_run(web, pid, model="flash-model"))
+        assert run["state"] == state, run
+        assert [r["path"] for r in fake.requests[before:] if "/models" in r["path"]] == pages
+        assert len(fake.messages_calls()) == (len(db.sast_queue(pid, "all")) if state == "done" else 0)
+        if state == "error":
+            assert "нет в списке моделей сервера профиля" in run["last_error"]
+
+
+def test_run_goes_on_when_the_first_page_is_empty_and_the_rest_is_refused(web, external_loopback):
+    with FakeMessagesApi(tls=True) as fake:
+        fake.first_page, fake.full_list_mode = {"data": [], "has_more": True}, 500
+        pid, _profile = messages_project(web, fake)
+        fake.default_answer = verdict_answer("false_positive")
+        run = wait_run(web, start_run(web, pid, model="flash-model"))
+        assert run["state"] == "done", run
+        calls = fake.messages_calls()
+        assert len(calls) == len(web.app.state.db.sast_queue(pid, "all")) > 0
+        assert {call["model"] for call in calls} == {"flash-model"}
+
+
+def test_choice_of_a_model_still_gets_the_whole_list(web, external_loopback):
+    """«Проверить» в форме профиля и списки моделей на страницах: все 26 моделей, хотя выбранная – на первой странице."""
+    with FakeMessagesApi(tls=True, models=[f"m{i}" for i in range(26)]) as fake:
+        r = post(web, "/settings/providers/new", base_url=fake.url, key=KEY, default_model="m3", action="check")
+        assert "Messages API, моделей: 26" in r.text and '<option value="m25">' in r.text, r.text[:2000]
+        assert post(web, "/settings/providers/new", base_url=fake.url, key=KEY, default_model="m3", action="save").status_code == 303
+        profile = profile_named(web, "Провайдер Messages")
+        state = web.app.state.web.models_cache.get(server_of(web.app.state.db.get_provider(profile["id"])), False)
+        assert state["error"] == "" and len(state["models"]) == 26
+
+
+@pytest.mark.parametrize("second, count", [("ok", 26), (500, 20)])
+def test_choice_without_a_name_gets_the_whole_list(web, external_loopback, second, count):
+    """Имя модели ещё не введено: «Проверить» запрашивает и продолжение списка, а его сбой не отменяет первую страницу."""
+    with FakeMessagesApi(tls=True, models=[f"m{i}" for i in range(26)]) as fake:
+        fake.full_list_mode = second
+        r = post(web, "/settings/providers/new", base_url=fake.url, key=KEY, default_model="", action="check")
+        assert f"Messages API, моделей: {count}" in r.text and '<option value="m19">' in r.text, r.text[:2000]
+        assert ('<option value="m25">' in r.text) is (count == 26)
+        assert [q["path"] for q in fake.requests] == ["/v1/models", "/v1/models?limit=1000"]
+
+
+def test_pages_do_not_call_an_unconfirmed_model_absent(web, external_loopback):
+    """Список моделей получен не весь: форма профиля и страница проекта не пишут, что выбранной модели нет на сервере."""
+    with FakeMessagesApi(tls=True, models=[f"m{i}" for i in range(60)]) as fake:
+        fake.page_max = 50
+        r = post(web, "/settings/providers/new", base_url=fake.url, key=KEY, default_model="m59", action="check")
+        assert '<option value="m59" selected>m59 – не подтверждена, список моделей получен не весь</option>' in r.text
+        assert 'id="model-missing"' not in r.text and "Messages API, моделей: 50" in r.text
+        pid, _profile = messages_project(web, fake, default_model="m59")
+        page = web.client.get(f"/projects/{pid}").text
+        assert "m59" in page and "нет на сервере профиля" not in page
+        fake.page_max = 1000
+        r = post(web, "/settings/providers/new", base_url=fake.url, key=KEY, default_model="m99", action="check")
+        assert 'id="model-missing"' in r.text, "весь список получен – модели в нём нет"
+
+
 def test_card_keeps_the_verdict_model_when_the_server_lists_no_models(web, external_loopback):  # noqa: F811
     """Ревью Codex, круг 17: сервер без /models, вердикт моделью A, затем имя в профиле сменили на B – в карточке
     модель A остаётся (с пометкой «модель прежнего разбора») и выбрана для вопроса; вопрос уходит моделью A."""

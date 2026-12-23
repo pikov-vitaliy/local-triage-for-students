@@ -22,7 +22,8 @@ from e2e_support import no_horizontal_scroll, open_page  # noqa: E402
 from test_hub_block_version import LINKS, SCA_BLOCK, sca_preview  # noqa: E402
 from test_hub_defect_update import hub_body, read_job, sca_ready, sent_body  # noqa: E402
 from test_hub_defect_import import deliver, take  # noqa: E402
-from test_hub_defects import hub_job  # noqa: E402
+# причина: импорты ниже pytest.importorskip, как у соседних строк
+from test_hub_defects import create, hub_job  # noqa: E402
 from test_web import web  # noqa: E402,F401
 
 pytestmark = pytest.mark.e2e
@@ -148,6 +149,32 @@ def test_push_brings_block_to_target_version(browser, stand):
         page.goto(f"/projects/{pid}/defects")
         expect(page.locator('#hub-defects tr[data-origin="import"]')).to_contain_text("Обновлено в Hub")
         shot(page, "s1-push-done")
+        assert watch.page_errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("width", [1600, 390])
+def test_card_names_the_changed_service_block(browser, stand, width):
+    """Hub изменил ячейку служебного блока: карточка называет блок и показывает различия текстом, без разметки (0.10.0.dev42)."""
+    web, url = stand
+    pid, row, target = sca_preview(web)
+    assert create(web, pid, row["id"]).status_code == 200
+    job = hub_job(web, body={"id": 900})
+    described = job["body"]["description"].replace(f"<td>73002</td><td>{target}</td>", "<td>73002</td><td>5.5.5</td>")
+    assert described != job["body"]["description"]
+    hub_job(web, body={"id": 900, "summary": row["summary"], "linkedIssues": LINKS, "description": described})
+    context, page, watch = open_page(browser, url, width=width, height=1000)
+    try:
+        page.goto(f"/projects/{pid}/defects/{row['id']}")
+        section = page.locator(f"#defect-confirmation-diff-{row['id']}")
+        expect(section).to_contain_text("Отличается только служебный блок Hub: заголовок и текст команды совпали.")
+        diff = section.locator("pre.hub-text")
+        expect(diff).to_contain_text(f"-73002 | {target}")
+        expect(diff).to_contain_text("+73002 | 5.5.5")
+        expect(diff).not_to_contain_text("<td>")
+        no_horizontal_scroll(page)
+        shot(page, f"confirmation-diff-{width}", section)
         assert watch.page_errors == []
     finally:
         context.close()

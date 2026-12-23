@@ -3,7 +3,7 @@
 {% block page %}run{% endblock %}
 {% block wide %} wrap-wide{% endblock %}
 {% block subnav %}{% from "macros.html" import project_tabs %}{{ project_tabs(project, counts.total, review_stats.sca, "overview", counts.defects) }}{% endblock %}
-{% block crumbs %}<a href="/">{{ _("Проекты") }}</a><span aria-hidden="true"> / </span><a class="crumb-project" href="/projects/{{ project.id }}">{{ project.name }}</a><span aria-hidden="true"> / </span><span aria-current="page">{{ _("Прогон") }}&nbsp;№{{ run.id }}</span>{% endblock %}
+{% block crumbs %}<a href="/">{{ _("Проекты") }}</a><span aria-hidden="true"> / </span><a class="crumb-project" href="/projects/{{ project.id }}">{{ project.name }}</a><span aria-hidden="true"> / </span><span aria-current="page">{{ _("Прогон&nbsp;№{id}", id=run.id|int)|safe }}</span>{% endblock %}
 {% block content %}
 {% from "macros.html" import verdict_badge, icon, collector_warning %}
 {% set s = status %}
@@ -11,7 +11,7 @@
 {% set r = s.run %}
 <div id="run" data-events="/runs/{{ run.id }}/events">
   <div class="page-head">
-    <h1 data-section="{{ _("Прогон модели") }}">{{ _("Прогон") }}&nbsp;№{{ run.id }} <span id="run-state" class="state state-{{ r.state }}">{{ r.state_label }}</span></h1>
+    <h1 data-section="{{ _("Прогон модели") }}">{{ _("Прогон&nbsp;№{id}", id=run.id|int)|safe }} <span id="run-state" class="state state-{{ r.state }}">{{ r.state_label }}</span></h1>
     <p class="muted dot-list" title="{{ _("Версия промпта {version}", version=r.prompt_version) }}"><span>{{ _("модель") }} <span class="mono">{{ r.model }}</span></span>{% if executor %}<span id="run-executor">{{ _("профиль: {name}", name=executor) }}</span>{% endif %}<span>{{ _("охват: {scope}", scope=SCOPE_LABELS.get(r.scope, r.scope)) }}</span><span>{{ _("находок {n}", n=r.total) }}</span>{% if r.fresh %}<span>{{ _("заново, без готовых вердиктов") }}</span>{% endif %}</p>
     {% if excluded is none %}<p class="small muted" id="run-excluded">{{ _("Исправленные и закрытые в Hub: сведений нет.") }}</p>
     {% elif excluded %}<p class="small muted" id="run-excluded">{{ _("Исправлено в Hub – {fixed}, закрыто решением – {closed}: не разбиралось.", fixed=excluded.fixed, closed=excluded.closed) }}</p>{% endif %}
@@ -20,6 +20,7 @@
     <p class="actions run-review-actions">
       <a class="btn btn-ghost" id="review-findings" href="{% if first_unreviewed %}/projects/{{ project.id }}/findings/{{ first_unreviewed }}{% else %}/projects/{{ project.id }}/findings?kind=SAST{% endif %}">{{ _("Разбирать находки") }}</a>
       <a class="btn btn-ghost" href="/projects/{{ project.id }}/findings?kind=SAST">{{ _("К находкам") }}</a>
+      <a class="btn btn-ghost" id="run-journal" href="/journal/{{ run.id }}">{{ _("Запись в «Журнале»") }}</a>
     </p>
   </div>
 
@@ -28,9 +29,9 @@
     <div class="run-progress">
       <div class="progress-line">
         <progress id="run-progress" max="{{ r.total or 1 }}" value="{{ r.done }}" aria-label="{{ _("Обработано находок") }}"></progress>
-        <strong id="progress-pct">{{ s.progress|round|int }}%</strong>
+        <strong id="progress-pct">{{ (s.progress + 0.5)|int }}%</strong>
       </div>
-      <p class="eta"><span class="muted small">{{ _("Осталось") }}</span> <strong id="eta">{% if s.eta_s is not none %}~{{ s.eta_s|duration }}{% elif r.state in ("done", "stopped", "error") %}–{% elif r.state == "paused" %}{{ _("на паузе") }}{% else %}{{ _("оценка после трёх ответов") }}{% endif %}</strong></p>
+      <p class="eta"><span class="muted small">{{ _("Осталось") }}</span> <strong id="eta">{% if s.eta_s is not none %}~{{ s.eta_s|duration }}{% elif r.state in ("done", "stopped", "error") %}–{% elif r.state == "paused" %}{{ _("на паузе") }}{% else %}{{ _("оценка после нескольких ответов") }}{% endif %}</strong></p>
     </div>
     <p id="progress-text" aria-live="polite">{{ _("Обработано {done} из {total}", done=r.done, total=r.total) }}{% if s.new_verdicts %} · {{ _("новых вердиктов {n}", n=s.new_verdicts) }}{% endif %}{% if r.cached %} · {{ _("готовых {n}", n=r.cached) }}{% endif %}{% if r.skipped %} · {{ _("пропущено {n}", n=r.skipped) }}{% endif %}{% if r.failed %} · {{ _("ошибок {n}", n=r.failed) }}{% endif %}</p>
     <dl class="facts facts-inline">

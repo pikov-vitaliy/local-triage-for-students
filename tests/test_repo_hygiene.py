@@ -95,3 +95,10 @@ def test_hub_numbers_rule(text: str, clean: bool):
     (до трёх цифр после знака номера) правило не задевает."""
     hits = hub_number_hits(text)
     assert (not hits) is clean, hits
+
+
+def test_test_files_have_different_names():
+    """Папки тестов – не пакеты: два файла с одним именем (tests и tests/e2e) pytest вместе не собирает."""
+    names = [p.name for p in (ROOT / "tests").rglob("test_*.py")]
+    assert len(names) > 100
+    assert sorted({n for n in names if names.count(n) > 1}) == []

@@ -1,0 +1,59 @@
+# Учебные правила стенда «Локальный триаж» только для C++; общие с C правила – в c.yml (лицензия репозитория – MIT).
+rules:
+  - id: lt.cpp.unsafe-cast
+    languages: [cpp]
+    severity: WARNING
+    message: Указатель приводится к другому классу без проверки типа – вызов может уйти в чужой объект
+    metadata: {cwe: ["CWE-843"], category: Подмена типа}
+    pattern-either:
+      - pattern: static_cast<$T *>($X)
+      - pattern: reinterpret_cast<$T *>($X)
+  - id: lt.cpp.new-delete-mismatch
+    languages: [cpp]
+    severity: ERROR
+    message: Способ освобождения не соответствует выделению (new[] и delete, new и free) – поведение не определено
+    metadata: {cwe: ["CWE-762"], category: Освобождение памяти}
+    pattern-either:
+      - pattern: |
+          $P = new $T[$N];
+          ...
+          delete $P;
+      - pattern: |
+          $P = new $T(...);
+          ...
+          free($P);
+      - pattern: |
+          $P = malloc(...);
+          ...
+          delete $P;
+  - id: lt.cpp.delete-through-base
+    languages: [cpp]
+    severity: WARNING
+    message: Объект удаляется через указатель на другой класс – без виртуального деструктора базового класса поведение не определено
+    metadata: {cwe: ["CWE-1079"], category: Освобождение памяти}
+    patterns:
+      - pattern: |
+          $B *$P = new $D(...);
+          ...
+          delete $P;
+      - pattern-not: |
+          $B *$P = new $B(...);
+          ...
+          delete $P;
+      - metavariable-regex:
+          metavariable: $D
+          regex: ^[^\[]+$
+  - id: lt.cpp.stream-to-buffer
+    languages: [cpp]
+    severity: ERROR
+    message: Поток ввода пишет в массив символов – без setw возможно переполнение, нужен std::string
+    metadata: {cwe: ["CWE-120"], category: Переполнение буфера}
+    pattern-either:
+      - pattern: |
+          char $B[$N];
+          ...
+          std::cin >> $B;
+      - pattern: |
+          char $B[$N];
+          ...
+          cin >> $B;

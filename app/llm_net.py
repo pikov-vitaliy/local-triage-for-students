@@ -25,9 +25,11 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app.i18n import N_
 from app.llm import LlmError, ResolveError, SendNotAllowed, _seconds
 
 try:
@@ -81,13 +83,13 @@ EXTERNAL_ENV = "LLM_EXTERNAL"  # разрешение внешних прова�
 # Адреса компьютера, на котором работает контейнер (их задаёт start.ps1): изнутри контейнера адрес хоста не «свой» для
 # bind(), а соединение с ним ведёт на сам компьютер – внешний профиль туда не ходит (ревью A3)
 HOST_ADDRESSES_ENV = "TRIAGE_HOST_ADDRESSES"
-HOST_UNKNOWN = ("Нет свежих адресов компьютера, на котором работает контейнер: их передаёт сборщик метрик компьютера, а он "
+HOST_UNKNOWN = N_("Нет свежих адресов компьютера, на котором работает контейнер: их передаёт сборщик метрик компьютера, а он "
                 "не работает или не прочитал адреса (после перезагрузки компьютера он сам не запускается). Внешний "
                 "запрос не отправлен – иначе нельзя исключить обращение к самому компьютеру. Запустите сборщик в "
                 "PowerShell из папки приложения: .\\scripts\\host-metrics.ps1 -Action Start – приложение "
                 "перезапускать не нужно.")
 # что делать оператору (текст паузы прогона): дело в сборщике, а не в профиле – совет «включите профиль» здесь ложный
-HOST_UNKNOWN_NOTE = "Прогон на паузе. Когда сборщик заработает, нажмите «Продолжить»."
+HOST_UNKNOWN_NOTE = N_("Прогон на паузе. Когда сборщик заработает, нажмите «Продолжить».")
 # Свежие адреса компьютера-хоста от сборщика метрик (scripts/host-metrics.ps1 → telemetry/host.json): функция,
 # которую задаёт приложение при запуске (main.create_app); None – источника нет. Адреса меняются (временные IPv6,
 # новый адрес после переподключения), поэтому снимка при запуске мало (ревью A3, круг 2).
@@ -96,9 +98,9 @@ HOST_SOURCE: Any = None
 # внутренний или собственный адрес – внешнему профилю они не нужны и не принимаются (ревью A3)
 _TRANSITION_V6 = tuple(ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32",
                                                          "::/96", "::ffff:0:0:0/96"))
-EXTERNAL_OFF = ("Внешние провайдеры моделей на этой установке выключены (в окружении приложения нет LLM_EXTERNAL=1): "
+EXTERNAL_OFF = N_("Внешние провайдеры моделей на этой установке выключены (в окружении приложения нет LLM_EXTERNAL=1): "
                 "запрос не отправлен.")
-CONFIRM_NOTE = ("Прогон на паузе. Подтвердите адреса сервера в профиле на странице «Настройки» и нажмите «Продолжить» – "
+CONFIRM_NOTE = N_("Прогон на паузе. Подтвердите адреса сервера в профиле на странице «Настройки» и нажмите «Продолжить» – "
                 "неразобранные находки пойдут новым прогоном.")
 
 
@@ -326,7 +328,7 @@ def _resolve_once(host: str, port: int, timeout: float, trust: str) -> list[tupl
     потоки. Зависание, занятые места и прочие ошибки не повторяются."""
     slots = _resolve_slots  # освобождается тот же семафор, что занят, даже если модуль его заменил
     if not slots.acquire(blocking=False):
-        raise _resolve_error(host, "не разрешается: служба имён (DNS) не ответила на прежние запросы", trust)
+        raise _resolve_error(host, N_("не разрешается: служба имён (DNS) не ответила на прежние запросы"), trust)
     box: dict[str, Any] = {}
     done = threading.Event()
 
@@ -343,7 +345,7 @@ def _resolve_once(host: str, port: int, timeout: float, trust: str) -> list[tupl
         threading.Thread(target=work, name="ollama-resolve", daemon=True).start()
     except RuntimeError:  # поток не запустился (предел потоков)
         slots.release()
-        raise _resolve_error(host, "не разрешено: не удалось запустить поток", trust) from None
+        raise _resolve_error(host, N_("не разрешено: не удалось запустить поток"), trust) from None
     if not done.wait(max(0.0, timeout)):
         raise _resolve_error(host, f"не разрешилось за {_seconds(round(max(0.0, timeout), 1))}: служба имён (DNS) "
                                    "не отвечает", trust)
@@ -351,7 +353,7 @@ def _resolve_once(host: str, port: int, timeout: float, trust: str) -> list[tupl
     if isinstance(error, socket.gaierror):
         return error
     if error is not None:
-        raise _resolve_error(host, "не разрешено", trust) from None
+        raise _resolve_error(host, N_("не разрешено"), trust) from None
     return box["infos"]
 
 
@@ -366,7 +368,7 @@ def _getaddrinfo(host: str, port: int, timeout: float, trust: str = "local") -> 
         try:
             return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
         except OSError:
-            raise _resolve_error(host, "не разобран как адрес", trust) from None
+            raise _resolve_error(host, N_("не разобран как адрес"), trust) from None
     error: socket.gaierror | None = None
     deadline = _now() + max(0.0, timeout)  # срок – на все попытки и паузы вместе (ревью круга 51, В2)
     attempts = 0
@@ -409,21 +411,27 @@ def _lan_entries(host: str, entries: list[tuple], confirmed: Any) -> list[tuple]
     new = [str(ip) for _, ip in found if str(ip) not in allowed]
     if new:
         known = (f"в профиле подтверждены {', '.join(sorted(allowed))}" if allowed
-                 else "адреса сервера в профиле не подтверждены")
+                 else N_("адреса сервера в профиле не подтверждены"))
         raise SendNotAllowed(f"Сервер «{host}» – это адрес {', '.join(new)}, а {known}: запрос к модели не "
                              "отправлен.", note=CONFIRM_NOTE)
     return entries
 
 
+class NotPublicAddress(LlmError):
+    """Имя внешнего сервера ведёт не в интернет (_external_entries): соединения не было, запрос не отправлен."""
+
+    not_sent = True
+
+
 def _external_entries(host: str, entries: list[tuple], hosts: list) -> list[tuple]:
     """Класс external: все адреса имени – глобальные и не адреса хоста (hosts – сети одного снимка на запрос); иначе
-    LlmError: имя внешнего сервера не должно вести во внутреннюю сеть или на этот компьютер."""
+    NotPublicAddress: имя внешнего сервера не должно вести во внутреннюю сеть или на этот компьютер."""
     found = [(str(info[4][0]), _ip(str(info[4][0]))) for info in entries]
     bad = [text for text, ip in found if ip is None or not external_address_ok(ip, hosts)]
     if bad or not found:
-        raise LlmError(f"Имя «{host}» указывает на адрес {', '.join(bad) or 'неизвестно'} – это не адрес в интернете "
-                       "(внутренняя сеть, этот компьютер или служебный диапазон). Запрос не отправлен: внешний "
-                       "провайдер принимается только с публичным адресом.")
+        raise NotPublicAddress(f"Имя «{host}» указывает на адрес {', '.join(bad) or 'неизвестно'} – это не адрес в "
+                               "интернете (внутренняя сеть, этот компьютер или служебный диапазон). Запрос не "
+                               "отправлен: внешний провайдер принимается только с публичным адресом.")
     return entries
 
 
@@ -459,50 +467,101 @@ def _resolve(host: str, port: int, timeout: float = RESOLVE_TIMEOUT_S, trust: st
     if bad or not entries:
         container = in_container()
         if host == "host.docker.internal" and container:
-            where = ("этот компьютер: такого адреса нет в файле hosts контейнера (запись "
-                     "host.docker.internal:host-gateway в extra_hosts, docker-compose.yml)")
+            where = (N_("этот компьютер: такого адреса нет в файле hosts контейнера (запись "
+                     "host.docker.internal:host-gateway в extra_hosts, docker-compose.yml)"))
         elif host == "host.docker.internal":
-            where = "адрес этого компьютера (запись host.docker.internal в файле hosts устарела?)"
+            where = N_("адрес этого компьютера (запись host.docker.internal в файле hosts устарела?)")
         elif host == "ollama" and container:
-            where = "этот компьютер и не сеть Docker, к которой подключён контейнер"
+            where = N_("этот компьютер и не сеть Docker, к которой подключён контейнер")
         elif host == "ollama":
-            where = "этот компьютер: вне контейнера имя ollama принимается только с адресом loopback"
+            where = N_("этот компьютер: вне контейнера имя ollama принимается только с адресом loopback")
         else:
-            where = "этот компьютер"
+            where = N_("этот компьютер")
         raise LlmError(f"Имя «{host}» указывает на адрес {', '.join(bad) or 'неизвестно'} – это не {where}. "
                        "Запрос не отправлен: код находок не должен покидать компьютер.")
     return entries
+
+
+def url_port(parts: Any) -> int | None:
+    """Порт из разобранного адреса сервера модели; None – не указан. Не число, больше 65535 или ноль – ValueError: ноль
+    нельзя принять за «не указан», запрос ушёл бы на стандартный порт, а не туда, куда записано в профиле."""
+    if parts.port == 0:
+        raise ValueError("порт 0")
+    return parts.port
+
+
+# Отказы проверки внешнего адреса: в LlmError – русский канонический текст, на языке интерфейса его показывает
+# run_errors.shown_error; подсказка hint узнаётся внутри текста (как у адреса Ollama)
+EXTERNAL_HINT = N_("нужен адрес вида https://api.example.com")
+EXTERNAL_NO_ADDRESS = N_("Адрес внешнего сервера не задан: {hint}.")
+EXTERNAL_BAD_ADDRESS = N_("Адрес внешнего сервера не распознан: {hint}.")
+EXTERNAL_NOT_HTTPS = N_("Внешний сервер – только https: {hint}.")
+EXTERNAL_NO_TLS = N_("В этой сборке Python нет поддержки https: внешний сервер недоступен.")
+EXTERNAL_USERINFO = N_("В адресе внешнего сервера не должно быть имени пользователя и пароля: {hint}.")
+EXTERNAL_NOT_PUBLIC = N_("Адрес «{host}» – не адрес в интернете: внешний сервер принимается только с публичным адресом, "
+                         "{hint}.")
+EXTERNAL_BAD_PORT = N_("В адресе внешнего сервера неверный порт: {hint}.")
+EXTERNAL_EXTRA_PARTS = N_("В адресе внешнего сервера не должно быть «?» и «#»: {hint}.")
+SHOWN_TEXTS = (EXTERNAL_HINT, EXTERNAL_NO_ADDRESS, EXTERNAL_BAD_ADDRESS, EXTERNAL_NOT_HTTPS, EXTERNAL_NO_TLS,
+               EXTERNAL_USERINFO, EXTERNAL_NOT_PUBLIC, EXTERNAL_BAD_PORT, EXTERNAL_EXTRA_PARTS,
+               HOST_UNKNOWN, HOST_UNKNOWN_NOTE, EXTERNAL_OFF, CONFIRM_NOTE,
+               # шаблоны текстов, которые собираются на месте: сбой службы имён, правила адресов, системные ошибки
+               N_("Имя сервера «{host}» {text}. Проверьте сеть и адрес сервера в профиле."),
+               N_("не разрешилось за {seconds} с: служба имён (DNS) не отвечает"),
+               N_("не разрешилось: служба имён (DNS) временно не ответила ({n} попытки подряд) – повторите через минуту"),
+               N_("не разрешилось: служба имён (DNS) временно не ответила (1 попытка подряд) – повторите через минуту"),
+               N_("Имя сервера «{host}» не найдено службой имён (DNS) ({n} попытки подряд): проверьте адрес сервера в профиле и "
+                  "сеть; если имя верное, повторите через минуту."),
+               N_("Имя сервера «{host}» не найдено службой имён (DNS) (1 попытка подряд): проверьте адрес сервера в профиле и сеть; "
+                  "если имя верное, повторите через минуту."),
+               N_("Имя «{host}» указывает на адрес {address} – это не адрес в интернете (внутренняя сеть, этот компьютер или "
+                  "служебный диапазон). Запрос не отправлен: внешний провайдер принимается только с публичным адресом."),
+               N_("Имя сервера «{host}» {text}. Проверьте сеть или укажите адрес Ollama числом, например "
+                  "http://127.0.0.1:11434."),
+               N_("Имя сервера «{host}» не найдено ({n} попытки подряд). Если приложение запущено не в Docker, укажите адрес "
+                  "Ollama http://127.0.0.1:11434 на странице «Настройки»."),
+               N_("Имя сервера «{host}» не найдено (1 попытка подряд). Если приложение запущено не в Docker, укажите адрес "
+                  "Ollama http://127.0.0.1:11434 на странице «Настройки»."),
+               N_("Имя «{host}» указывает на адрес {address} – это не частная сеть (10.0.0.0/8, 172.16.0.0/12, "
+                  "192.168.0.0/16, fc00::/7). Запрос не отправлен: сервер в сети организации принимается только с частным "
+                  "адресом."),
+               N_("Сервер «{host}» – это адрес {address}, а {known}: запрос к модели не отправлен."),
+               N_("в профиле подтверждены {addresses}"),
+               N_("Имя «{host}» указывает на адрес {address} – это не {where}. Запрос не отправлен: код находок не должен "
+                  "покидать компьютер."),
+               N_("ошибка соединения (код {code})"))
 
 
 def external_target(url: str) -> _Target:
     """Адрес внешнего сервера без сети (ADR-0104 п. 2): только https, без имени и пароля, без «?» и «#», порт числом;
     адрес-число – только глобальный. Куда указывает имя, проверяется при каждом запросе (_resolve). LlmError."""
     import urllib.parse
-    hint = "нужен адрес вида https://api.example.com"
+    hint = EXTERNAL_HINT
     url = str(url or "").strip()
     if not url:
-        raise LlmError(f"Адрес внешнего сервера не задан: {hint}.")
+        raise LlmError(EXTERNAL_NO_ADDRESS.format(hint=hint))
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
-        raise LlmError(f"Адрес внешнего сервера не распознан: {hint}.") from None
-    if parts.scheme.lower() != "https" or not parts.netloc:
-        raise LlmError(f"Внешний сервер – только https: {hint}.")
+        raise LlmError(EXTERNAL_BAD_ADDRESS.format(hint=hint)) from None
+    if parts.scheme.lower() != "https":
+        raise LlmError(EXTERNAL_NOT_HTTPS.format(hint=hint))
     if ssl is None:  # pragma: no cover - сборка Python без ssl
-        raise LlmError("В этой сборке Python нет поддержки https: внешний сервер недоступен.")
+        raise LlmError(EXTERNAL_NO_TLS)
     if "@" in parts.netloc:
-        raise LlmError(f"В адресе внешнего сервера не должно быть имени пользователя и пароля: {hint}.")
+        raise LlmError(EXTERNAL_USERINFO.format(hint=hint))
     host = (parts.hostname or "").lower()
+    if host.split() != [host]:  # https://:443, https:///v1, https:// /v1
+        raise LlmError(EXTERNAL_BAD_ADDRESS.format(hint=hint))
     ip = _ip(host)
-    if not host or ip is not None and not external_address_ok(ip):
-        raise LlmError(f"Адрес «{host}» – не адрес в интернете: внешний сервер принимается только с публичным "
-                       f"адресом, {hint}.")
+    if ip is not None and not external_address_ok(ip):
+        raise LlmError(EXTERNAL_NOT_PUBLIC.format(host=host, hint=hint))
     try:
-        port = parts.port
+        port = url_port(parts)
     except ValueError:
-        raise LlmError(f"В адресе внешнего сервера неверный порт: {hint}.") from None
+        raise LlmError(EXTERNAL_BAD_PORT.format(hint=hint)) from None
     if parts.query or parts.fragment:
-        raise LlmError(f"В адресе внешнего сервера не должно быть «?» и «#»: {hint}.")
+        raise LlmError(EXTERNAL_EXTRA_PARTS.format(hint=hint))
     prefix = parts.path.rstrip("/")
     base = urllib.parse.urlunsplit(("https", parts.netloc, prefix, "", ""))
     return _Target("https", host, port or 443, prefix, base)
@@ -646,11 +705,18 @@ if ssl is not None:
         """HTTPS с проверенными адресами; сертификат проверяется по исходному имени хоста."""
 
         default_port = http.client.HTTPS_PORT
+        on_step: Callable[[str], None] | None = None  # отметки шагов (llm_http.ServerClient.on_step)
+
+        def _step(self, name: str) -> None:
+            if self.on_step is not None:
+                self.on_step(name)
 
         def connect(self) -> None:
+            self._step("connect")
             raw = _connect_any(self._entries, self._deadline)
             self.sock = raw
             self._watchdog.register(raw)
+            self._step("tls")
             # wrap_socket забирает дескриптор у raw: сторожу нужен уже TLS-сокет, и до рукопожатия – тогда
             # общий срок прерывает и затянутое рукопожатие
             tls = _tls_context().wrap_socket(raw, server_hostname=self.host, do_handshake_on_connect=False)
@@ -658,6 +724,7 @@ if ssl is not None:
             self._watchdog.register(tls)
             tls.settimeout(min(CONNECT_TIMEOUT_S, _remaining(self._deadline)))  # рукопожатие – как соединение
             tls.do_handshake()
+            self._step("models")
             tls.settimeout(min(SEND_TIMEOUT_S, _remaining(self._deadline)))  # передача запроса – с коротким сроком
 else:  # pragma: no cover - сборка Python без ssl
     _PinnedHTTPSConnection = None  # type: ignore[assignment,misc]
@@ -757,8 +824,8 @@ def _wire_headers(wire: bytes) -> dict[str, str]:
 def _os_error_text(error: OSError) -> str:
     """Системная ошибка соединения по-русски (текст системы бывает английским)."""
     if ssl is not None and isinstance(error, ssl.SSLError):
-        return "ошибка TLS: сертификат сервера не прошёл проверку или протокол не поддерживается"
+        return N_("ошибка TLS: сертификат сервера не прошёл проверку или протокол не поддерживается")
     if isinstance(error, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
-        return "сервер закрыл соединение"
+        return N_("сервер закрыл соединение")
     code = getattr(error, "errno", None)
     return f"ошибка соединения{f' (код {code})' if code else ''}"

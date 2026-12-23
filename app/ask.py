@@ -1,4 +1,4 @@
-"""«Спросить модель»: вопрос специалиста по находке и ответ локальной модели.
+"""«Спросить модель»: вопрос специалиста по находке и ответ модели.
 
 Модель получает то же, что при разборе: сведения о находке и срез кода, который она видела (cases.context_json),
 свой прежний разбор (вердикт, привязанный к находке) и прежние вопросы с ответами по этой находке. Вопрос
@@ -26,6 +26,7 @@ from app.executors import (REMOTE_KINDS, ProfileError, applied_think, choose_pro
                            snapshot_options, thinking_limit)
 from app.llm import (GENERATION, LlmError, PromptOverflowError, gate_for, outcome_unknown, prompt_budget,
                      prompt_fits, prompt_tokens)
+from app.llm_link import recorded_request
 from app.llm_ollama import OllamaClient
 from app.logsafe import failure_text, log_failure
 from app.masking import mask_text
@@ -217,7 +218,8 @@ def ask_question(db: Database, settings: Settings, client: OllamaClient | Callab
         asking.timeout = call_timeout
         try:
             # Контекст журнала обмена с моделью: обращения вопроса помечаются назначением ask и находкой.
-            with model_traffic.context(purpose="ask", project_id=project_id, hub_id=hub_id):
+            with (model_traffic.context(purpose="ask", project_id=project_id, hub_id=hub_id),
+                  recorded_request(db, snapshot, "ask")):
                 # уровень рассуждения – на каждую отправку, по модели, которая в этот момент лежит на сервере
                 obj, stats = asking.chat_json(name, messages, ASK_FIELDS, ASK_REQUIRED, ASK_ENUMS, options=options,
                                               think=planned_think(rule, name, think), types=ASK_TYPES,
@@ -229,8 +231,9 @@ def ask_question(db: Database, settings: Settings, client: OllamaClient | Callab
                 raise LlmError(model_traffic.KEY_IN_ANSWER)
         except PromptOverflowError as e:
             # по счёту модели промпт одной из попыток длиннее окна: начало могло быть обрезано – ответу не доверяем;
-            # у удалённого API это отказ его клиента до отправки по окну профиля – совет про профиль (ревью круг 18)
-            text = (REMOTE_WINDOW.format(error=e) if remote and not getattr(e, "sent", False) else PROMPT_DOUBT)
+            # у удалённого API это отказ его клиента по окну профиля, и на повторе после прежних отправок тоже: совет – про
+            # профиль, а не про окно Ollama
+            text = REMOTE_WINDOW.format(error=e) if remote else PROMPT_DOUBT
             db.finish_question(question_id, error=text, stats=e.stats.to_dict() if e.stats else None)
         except LlmError as e:
             # К11: вопрос ушёл внешнему провайдеру без ответа – «результат неизвестен», повторно не отправляется

@@ -16,7 +16,7 @@
   <p><span class="spinner" aria-hidden="true"></span> <strong>{{ _("Загружается {feed}", feed=job.label) }}</strong> – {{ _("файл") }} <span class="mono">{{ job.filename }}</span>. {{ _("Идёт") }} <span id="feed-elapsed" data-elapsed="{{ job.elapsed }}">{{ _("{seconds} с", seconds=job.elapsed) }}</span>.</p>
   <ol class="feed-steps">
     <li class="is-done">{{ _("Файл получен.") }}</li>
-    <li class="is-now">{{ _("Разбор архива и запись в базу – обычно до минуты, ничего нажимать не нужно.") }}</li>
+    <li class="is-now">{{ _("Разбор архива и запись в базу. У БДУ ФСТЭК России это около полутора минут, у каталога CWE – несколько секунд. Ничего нажимать не нужно.") }}</li>
     <li>{{ _("Готово – страница обновится сама и покажет итог зелёной или красной строкой.") }}</li>
   </ol>
   <p class="hint">{{ _("Справочники загружаются по одному, поэтому кнопки в карточках пока недоступны. Карточки находок до конца загрузки видят прежний справочник.") }}</p>
@@ -48,7 +48,7 @@
   {% if kind == "bdu" %}
   <p class="hint">{{ _("Выгрузка базы данных угроз безопасности информации ФСТЭК России – архив") }} <span class="mono">vulxml.zip</span> {{ _("с сайта БДУ") }} <a href="https://bdu.fstec.ru/" target="_blank" rel="noopener noreferrer">bdu.fstec.ru</a> {{ _("(раздел выгрузки уязвимостей). Даёт описание, уровень опасности, способ устранения и источники по-русски для находок SCA – по CVE из выгрузки или из ответа модели, а также русские названия классов CWE.") }}</p>
   {% elif kind == 'cwe' %}
-  <p class="hint">{{ _("Каталог классов уязвимостей MITRE – архив") }} <a href="https://cwe.mitre.org/data/xml/cwec_latest.xml.zip" target="_blank" rel="noopener noreferrer">cwec_latest.xml.zip</a> {{ _("с сайта CWE: скачайте его по ссылке и загрузите сюда. Даёт название и описание класса CWE в карточке SAST и в тексте дефекта.") }}</p>
+  <p class="hint">{{ _("Каталог классов уязвимостей MITRE – архив") }} <a href="https://cwe.mitre.org/data/xml/cwec_latest.xml.zip" target="_blank" rel="noopener noreferrer">cwec_latest.xml.zip</a> {{ _("с сайта CWE: скачайте его по ссылке и загрузите сюда. Даёт название и описание класса CWE в карточке SAST и список классов на странице «CWE».") }}</p>
   {% endif %}
   {% if kind == 'capec' %}<p class="hint">{{ _("Полный каталог MITRE:") }} <a href="https://capec.mitre.org/data/archive/capec_latest.zip" target="_blank" rel="noopener noreferrer">capec_latest.zip</a> – {{ _("скачайте по ссылке и загрузите сюда. Шаблоны атак, категории, представления и связи с CWE.") }}</p><p><a class="btn" href="{{ work_link('/capec') }}">{{ _("Открыть каталог CAPEC") }}</a></p>{% endif %}
   <form method="post" action="/feeds/{{ kind }}" enctype="multipart/form-data" class="stack-form upload-form">

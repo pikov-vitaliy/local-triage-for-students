@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+from export_step import TEXT, mismatch
 
 OSV_IMAGE = "ghcr.io/google/osv-scanner:v2.2.4"
 DOTNET_IMAGE = "mcr.microsoft.com/dotnet/sdk:10.0"
@@ -143,15 +146,18 @@ def go_snapshot(folder: Path, target: Path) -> tuple[Path | None, str]:
     return target, ""
 
 
+def _component(pkg: dict) -> tuple[str, str, str] | None:
+    """(экосистема, имя, версия) компонента или None у неполной записи: имя или версия отсутствуют либо пустые."""
+    p = pkg.get("package") or {}
+    if not TEXT[0](p.get("name")) or not TEXT[0](p.get("version")):
+        return None
+    return p.get("ecosystem") or "", p["name"], p["version"]
+
+
 def resolved_pairs(report: dict) -> list[dict]:
     """Все пакеты снимка из вывода OSV-Scanner --all-packages: [{ecosystem, name, version}]."""
-    out = set()
-    for result in report.get("results") or []:
-        for pkg in result.get("packages") or []:
-            p = pkg.get("package") or {}
-            if p.get("name") and p.get("version"):
-                out.add((str(p.get("ecosystem") or ""), str(p["name"]), str(p["version"])))
-    return [{"ecosystem": e, "name": n, "version": v} for e, n, v in sorted(out)]
+    found = {_component(pkg) for result in report["results"] for pkg in result["packages"]} - {None}
+    return [{"ecosystem": e, "name": n, "version": v} for e, n, v in sorted(found)]
 
 
 def osv_scan(snapshot: Path, fmt: str = "json") -> dict:
@@ -164,7 +170,58 @@ def osv_scan(snapshot: Path, fmt: str = "json") -> dict:
     if run.returncode not in (0, 1):
         raise RuntimeError(f"OSV-Scanner {snapshot}: код {run.returncode}: " +
                            run.stderr.decode("utf-8", "replace")[-300:])
-    return json.loads(run.stdout.decode("utf-8") or "{}")
+    try:
+        report = json.loads(run.stdout.decode("utf-8"))
+    except ValueError:
+        raise RuntimeError(f"OSV-Scanner {snapshot}: отчёт не JSON: " + run.stderr.decode("utf-8", "replace")[-300:]) from None
+    if fmt == "json" and (damage := _osv_damage(report)):
+        raise RuntimeError(f"OSV-Scanner {snapshot}: {damage}")
+    return report
+
+
+STRING = (lambda v: isinstance(v, str), "текст")
+SCORE = (lambda v: isinstance(v, str) and re.fullmatch(r"([0-9]+([.][0-9]+)?)?", v) is not None, "число текстом или пусто")
+EVENT = {"introduced?": TEXT, "fixed?": TEXT, "last_affected?": TEXT}
+# поля отчёта, которые читают osv_entries и переданные ей fixed_version и cvss_score (scripts/osv_sca_csv.py)
+OSV_REPORT = {"results": [{"packages": [{
+    "package?": {"name?": STRING, "version?": STRING, "ecosystem?": STRING},
+    "vulnerabilities?": [{
+        "id": TEXT, "modified?": STRING, "aliases?": [TEXT], "database_specific?": {}, "severity?": [{"score": TEXT}],
+        "affected?": [{"package?": {"name?": STRING, "ecosystem?": STRING}, "ranges?": [{"type": TEXT, "events?": [EVENT]}]}]}],
+    "groups?": [{"ids": [TEXT], "aliases?": [TEXT], "max_severity?": SCORE}],
+    "licenses?": [TEXT], "license_violations?": [TEXT], "dependency_groups?": [TEXT]}]}]}
+
+
+def osv_wrong(report) -> str:
+    """Что в отчёте OSV-Scanner не того вида (пустая строка – всё в порядке): поля, номера и группы псевдонимов. Номер
+    записи OSV у компонента один: из двух записей с ним осталась бы последняя, а не более поздняя. Находки берутся по
+    группам, поэтому группа без своей уязвимости, уязвимость вне групп и одна уязвимость в двух группах – отказ: иначе
+    она или её псевдоним молча пропали бы."""
+    if wrong := mismatch(report, OSV_REPORT, "отчёт"):
+        return wrong
+    for i, result in enumerate(report["results"], 1):
+        for j, pkg in enumerate(result["packages"], 1):
+            known, place = {}, f"отчёт.results[{i}].packages[{j}]"  # номер записи OSV: её место
+            for n, vuln in enumerate(pkg.get("vulnerabilities") or [], 1):
+                if known.setdefault(vuln["id"], n) != n:
+                    return f"{place}.vulnerabilities[{n}].id – уже есть в vulnerabilities[{known[vuln['id']]}]: {vuln['id']}"
+            groups = pkg.get("groups") or []
+            for n, group in enumerate(groups, 1):
+                if not known.keys() & group["ids"]:
+                    return f"{place}.groups[{n}].ids – нет ни одной уязвимости этого компонента ({group['ids']})"
+                if again := {x for x in group["ids"] if any(x in other["ids"] for other in groups[:n - 1])}:
+                    return f"{place}.groups[{n}].ids – уже в другой группе: {', '.join(sorted(again))}"
+            if groups and (lost := known.keys() - {x for group in groups for x in group["ids"]}):
+                return f"{place}.groups – нет уязвимостей {', '.join(sorted(lost))}"
+    return ""
+
+
+def _osv_damage(report) -> str:
+    """Почему отчёт нельзя считать описанием снимка (пустая строка – можно). С --all-packages в нём есть все компоненты, и
+    чистые; снимок без компонентов сканер отклоняет кодом 128. Отдельная запись без имени или версии допустима."""
+    if wrong := osv_wrong(report):
+        return wrong
+    return "" if resolved_pairs(report) else "в отчёте нет ни одного компонента снимка с именем и версией"
 
 
 def _cve_of(vuln: dict, group: dict | None) -> str:
@@ -183,10 +240,10 @@ def osv_entries(report: dict, codebase: str, manifest: str, fixed_version, cvss_
     sca, licenses = [], []
     for result in report.get("results") or []:
         for pkg in result.get("packages") or []:
-            p = pkg.get("package") or {}
-            name, version, eco = str(p.get("name") or ""), str(p.get("version") or ""), str(p.get("ecosystem") or "")
-            if not name or not version:
+            component = _component(pkg)
+            if component is None:
                 continue
+            eco, name, version = component
             vulns = {v.get("id"): v for v in pkg.get("vulnerabilities") or []}
             for group in pkg.get("groups") or [{"ids": [i]} for i in vulns]:
                 members = [vulns[i] for i in group.get("ids") or [] if i in vulns]
@@ -199,7 +256,7 @@ def osv_entries(report: dict, codebase: str, manifest: str, fixed_version, cvss_
                             "osv_aliases": sorted({a for m in members for a in [m.get("id")] + list(m.get("aliases") or [])
                                                    if a and a != vuln.get("id")}),
                             "cve": _cve_of(vuln, group), "cvss": score,
-                            "fixed": fixed_version(vuln, eco, name, version), "osv_modified": vuln.get("modified", ""),
+                            "fixed": fixed_version(vuln, eco, name, version), "osv_modified": vuln.get("modified") or "",
                             "dependency_groups": pkg.get("dependency_groups") or []})
             if pkg.get("license_violations"):
                 licenses.append({"codebase": codebase, "manifest": manifest, "ecosystem": eco, "name": name,

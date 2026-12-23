@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from app import llm_net  # noqa: E402
+from app import llm_net, profile_gate  # noqa: E402 – причина: импорт после правки sys.path
 from app import sca_research_net as net  # noqa: E402
 from app.llm import LlmError, ResolveError, outcome_unknown  # noqa: E402
 from app.llm_chat import ChatCompletionsClient  # noqa: E402
@@ -375,6 +375,57 @@ def test_tool_429_then_dns_counts_one_call(web, monkeypatch):  # noqa: F811
         assert first["state"] == "saved" and first["tools"][0]["status"] == "error"
         assert first["usage"]["search_calls"] == 1 and len(hits) == 1
         assert len([r for r in fake.requests if r["path"] == "/v1/tools/search"]) == 1
+
+
+@pytest.mark.parametrize("answers,sent", [([], 0), ([HTTP_429], 1)])
+@pytest.mark.parametrize("refusal", ["connect", "busy"])
+@pytest.mark.parametrize("tool", ["search", "fetch"])
+def test_tool_refused_before_sending_is_not_counted(web, monkeypatch, tool, refusal, answers, sent):  # noqa: F811 – причина: фикстура
+    """Соединения нет или профиль правят: инструмент не вызван – ни первая попытка, ни повтор после 429 в расход не идут.
+    Второй вызов того же инструмента, уже удачный, считается один раз. Строка продолжается по собранному."""
+    db = web.app.state.db
+    path, key = f"/v1/tools/{tool}", f"{tool}_calls"
+    monkeypatch.setattr(net, "_sleep", lambda seconds: None)
+    with FakeChatApi(models=["flash-model"]) as fake:
+        fake.pages["https://example.com/a"] = "текст страницы"
+        pid, task, _consent, run = start_run(web, fake)
+        rows = manifest_rows(web, task)
+        getattr(fake, f"{tool}_answers").extend(answers)
+        hits = []
+
+        def now() -> bool:
+            if hits or len(fake.chats()) != 1 or len([r for r in fake.requests if r["path"] == path]) != sent:
+                return False
+            hits.append(refusal)
+            return True
+        if refusal == "connect":
+            real_connect = llm_net._connect_any
+
+            def connect(entries, deadline):
+                if now():
+                    raise ConnectionRefusedError(10061, "refused")
+                return real_connect(entries, deadline)
+            monkeypatch.setattr(llm_net, "_connect_any", connect)
+        else:
+            real_read = profile_gate.ProfileGate.read
+
+            def read(self, *args, **kwargs):
+                if now():
+                    raise TimeoutError("профиль правится слишком долго")
+                return real_read(self, *args, **kwargs)
+            monkeypatch.setattr(profile_gate.ProfileGate, "read", read)
+        args = {"query": "zod 1.0"} if tool == "search" else {"url": "https://example.com/a"}
+        fake.answers += [
+            ("message", {"role": "assistant", "content": "", "tool_calls": [_tool_call("c1", tool, **args)]}, "tool_calls"),
+            ("message", {"role": "assistant", "content": "", "tool_calls": [_tool_call("c2", tool, **args)]}, "tool_calls"),
+            _answer(good_row(rows[0], task)), _answer(good_row(rows[1], task)),
+        ]
+        runner_for(web).run(run["id"])
+        first = {r["input_ref"]: r for r in db.research_run_rows(run["id"])}[rows[0]["input_ref"]]
+        assert hits == [refusal] and first["state"] == "saved", first
+        assert [t["status"] for t in first["tools"]] == ["error", "ok"], first["tools"]
+        real = len([r for r in fake.requests if r["path"] == path])
+        assert real == sent + 1 and first["usage"][key] == real
 
 
 def test_stop_during_the_tool_pause_does_not_save_the_row(web, monkeypatch):  # noqa: F811

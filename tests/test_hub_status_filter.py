@@ -1,6 +1,5 @@
 """Отбор по действующему статусу совпадает с карточкой; данные выдуманы."""
 
-import time
 import json
 
 import pytest
@@ -8,6 +7,7 @@ import pytest
 from app.db import _CURRENT_HUB_STATUS_SQL, dumps
 from app.models import Finding
 from app.routes.hub_status_routes import status_now_in
+from speed import within
 from test_hub_status_routes import HUB, project
 from test_web import web  # noqa: F401
 
@@ -61,6 +61,7 @@ def test_filter_plan_on_large_synthetic_project(web):
     print("Hub status SQL plan:", dumps(plan))
 
 
+@pytest.mark.timing
 def test_values_and_filter_without_versions_and_long_history_are_fast(web):
     """Находки без принятой версии и длинная история записей статуса: последняя запись не ищется разбором JSON на каждую находку."""
     db = web.app.state.db
@@ -72,14 +73,7 @@ def test_values_and_filter_without_versions_and_long_history_are_fast(web):
                       (pid, HUB, dumps({"body": {"status": "Fixed"}}), dumps([{"hub_id": str(200000 + n)}]), f"k{n}"))
         c.execute("ANALYZE hub_ops")
         c.execute("ANALYZE findings")
-    started = time.monotonic()
-    assert db.finding_statuses(pid) == ["Fixed", "Open"]
-    took = time.monotonic() - started
-    print("finding_statuses, с:", round(took, 2))
-    assert took < 2, took
-    started = time.monotonic()
-    rows = db._all(f"SELECT f.id FROM findings f WHERE f.project_id = ? AND {_CURRENT_HUB_STATUS_SQL} = ?", (pid, "Fixed"))
-    took = time.monotonic() - started
-    print("отбор, с:", round(took, 2))
+    assert within(2, lambda: db.finding_statuses(pid)) == ["Fixed", "Open"]
+    rows = within(15, lambda: db._all(f"SELECT f.id FROM findings f WHERE f.project_id = ? AND {_CURRENT_HUB_STATUS_SQL} = ?",
+                                      (pid, "Fixed")))
     assert len(rows) == 2000
-    assert took < 15, took

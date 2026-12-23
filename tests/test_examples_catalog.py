@@ -39,7 +39,7 @@ def test_catalog_schema_and_export_hashes():
     data = catalog()
     assert data["schema"] == 1 and data["build_date"]
     ids = [e["id"] for e in data["examples"]]
-    assert ids[0] == "demo-library" and len(ids) == 11 and len(set(ids)) == 11
+    assert ids[0] == "demo-library" and len(ids) == 13 and len(set(ids)) == 13
     for e in data["examples"][1:]:
         src = e["source"]
         assert len(src["commit"]) == 40 and src["license"] and src["tree_sha256"]

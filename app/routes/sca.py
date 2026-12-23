@@ -1144,17 +1144,27 @@ def sca_defect(db: Database | ScaSnapshot, store: FeedStore, project_id: int, f:
                               {"none": []})
         return stored in set(other_sets.get(kind) or [])
 
+    # отметка, уже поставленная к этому тексту и этой проверке: в карточке – строкой «отмечено», а не пустым флажком
+    marks = {kind: signed(kind, own, record.get(f"{kind}_checked_sig"))
+             for kind, own in (("version", version_ok), ("residual", residual_ok), ("text", text_ok))}
     problems = []
+    kinds: list[str] = []  # вид каждого замечания из problems: по первому – фраза и действие наверху раздела
+
+    def block(kind: str, *texts: str) -> None:
+        problems.extend(texts)
+        kinds.extend([kind] * len(texts))
+
     cautions = []  # показываются рядом с «Перед выдачей дефекта», но утверждению текста не мешают
     if not public:
-        problems.append(i18n._(NO_PUBLIC_IDS))
+        block("no_ids", i18n._(NO_PUBLIC_IDS))
     if target.problem:
-        problems.append(target.problem)
+        block("target", target.problem)
     if check and check.state == "not_newer":  # запрет: отметка его не снимает (ADR-0094 Р1.3)
-        problems.append(i18n._("Целевая версия {target} не новее текущей {current}: обновлять нечего. Укажите другую "
-                               "версию или примите решение по компоненту.", target=target.version, current=f.version))
+        block("not_newer", i18n._(
+            "Целевая версия {target} не новее текущей {current}: обновлять нечего. Укажите другую "
+            "версию или примите решение по компоненту.", target=target.version, current=f.version))
     if no_fix:
-        problems += nofix.problems  # нет исследования, нет сведений об уязвимости, статус не установлен – запрет
+        block("no_fix", *nofix.problems)  # нет исследования, нет сведений об уязвимости, статус не установлен – запрет
         # исправление, найденное исследованием, – предупреждение без отдельной отметки (ADR-0145,
         # ADR-0153, бэклог 126): оно бывает выпущено под другими координатами (продолжение
         # закрытого проекта, новая группа Maven) – под текущими обновлять некуда, замену оператор описывает в
@@ -1164,15 +1174,15 @@ def sca_defect(db: Database | ScaSnapshot, store: FeedStore, project_id: int, f:
                                       "под другими координатами – опишите замену в «Добавлении к «Рекомендациям»».")
                      for p in nofix.fixed]
         if not measures:
-            problems.append(i18n._("«Исправленной версии нет»: меры обязательны – опишите их в «Добавлении к "
-                                   "«Рекомендациям»» (например, замена компонента, отключение уязвимой функции, "
-                                   "ограничение входных данных)."))
-    if residual and not signed("residual", residual_ok, record.get("residual_checked_sig")):
+            block("measures", i18n._("«Исправленной версии нет»: меры обязательны – опишите их в «Добавлении к "
+                                     "«Рекомендациям»» (например, замена компонента, отключение уязвимой функции, "
+                                     "ограничение входных данных)."))
+    if residual and not marks["residual"]:
         ids_text = ", ".join(r["id"] for r in residual)
-        problems.append(i18n._("Исправленной версии нет для {ids}: исправления нет или оно не установлено. Проверьте и "
-                               "отметьте «Остаточный риск проверил».", ids=ids_text) if no_fix
-                        else i18n._("Обновление не закрывает {ids}: исправления нет или оно не установлено. Проверьте "
-                                    "и отметьте «Остаточный риск проверил».", ids=ids_text))
+        block("residual", i18n._("Исправленной версии нет для {ids}: исправления нет или оно не установлено. Проверьте и "
+                                 "отметьте «Остаточный риск проверил».", ids=ids_text) if no_fix
+              else i18n._("Обновление не закрывает {ids}: исправления нет или оно не установлено. Проверьте "
+                          "и отметьте «Остаточный риск проверил».", ids=ids_text))
     if check and check.state == "affected":
         # предупреждение, не запрет (оператор выбрал своё решение и должен иметь возможность создать
         # дефект): версия в тексте остаётся той, что указал оператор; альтернативы названы рядом
@@ -1180,18 +1190,18 @@ def sca_defect(db: Database | ScaSnapshot, store: FeedStore, project_id: int, f:
                                "Дефект можно утвердить и с ней (решение оператора); иначе укажите другую версию или, "
                                "если уязвимость к продукту не применима, примите решение в разделе «Применимость "
                                "уязвимостей».", target=target.version, ids=", ".join(check.affected)))
-    elif check and check.state == "unverified" and not signed("version", version_ok, record.get("version_checked_sig")):
-        problems.append(i18n._("Целевая версия {target} не проверена ({detail}): проверьте её и отметьте «Версию "
-                               "проверил сам».", target=target.version, detail=check.detail))
+    elif check and check.state == "unverified" and not marks["version"]:
+        block("version", i18n._("Целевая версия {target} не проверена ({detail}): проверьте её и отметьте «Версию "
+                                "проверил сам».", target=target.version, detail=check.detail))
     if not str(record.get("explanation") or "").strip() and draft:  # заготовка – не решение оператора (ADR-0088)
-        problems.append(i18n._("Объяснение подставлено из исследования компонента, БДУ ФСТЭК России или ответа агента: "
-                               "проверьте его, поправьте при необходимости и утвердите текст дефекта."))
+        block("draft", i18n._("Объяснение подставлено из исследования компонента, БДУ ФСТЭК России или ответа агента: "
+                              "проверьте его, поправьте при необходимости и утвердите текст дефекта."))
     elif not str(explanation or "").strip() and public:
         # пусто и то, что останется после удаления внутренних номеров AST: в Hub уходит именно этот текст
         # (ревью dev26: одно «AST-…» в поле – не объяснение)
-        problems.append(i18n._("Объяснение пустое: напишите, что это за уязвимости и при каких условиях они "
-                               "срабатывают, и утвердите текст дефекта. Внутренние номера AST в текст для Hub не "
-                               "входят."))
+        block("empty", i18n._("Объяснение пустое: напишите, что это за уязвимости и при каких условиях они "
+                              "срабатывают, и утвердите текст дефекта. Внутренние номера AST в текст для Hub не "
+                              "входят."))
     # замечания к оформлению Объяснения – предупреждения: оператор решает сам, каким текст уйдёт в Hub (ADR-0145 – проверки предупреждают, ADR-0152)
     missing = sca_text.explanation_problems(explanation, vulns)
     if missing and str(record.get("explanation") or "").strip() and str(explanation or "").strip():
@@ -1208,10 +1218,17 @@ def sca_defect(db: Database | ScaSnapshot, store: FeedStore, project_id: int, f:
     # каждая содержательная строка отдельно: длинный русский абзац не прячет английскую строку
     free_foreign = any(sca_text._LETTER.search(line) and sca_text.foreign_line(line)
                        for line in free.split("\n"))
-    if (foreign or free_foreign) and not signed("text", text_ok, record.get("text_checked_sig")):
+    if (foreign or free_foreign) and not marks["text"]:
         where = ", ".join(foreign + ([i18n._("текст без идентификатора")] if free_foreign else []))
         cautions.append(i18n._("Объяснение не на русском ({where}). Дефект можно утвердить и так; переведите текст или "
                                "отметьте «Текст проверен» – предупреждение уйдёт.", where=where))
+    # версия, которую советует исследование, – кнопкой у поля: когда сейчас действует другая цель (или никакой), а
+    # проверка советованной версии её не отклоняет
+    advised = str(((payload or {}).get("package_advice") or {}).get("target_version") or "").strip()
+    if advised and (advised == target.version or sca_text.check_version(
+            f.package_ecosystem, f.version, advised, payload, research_date, rep=rep,
+            not_applicable=not_applicable).state in ("affected", "not_newer")):
+        advised = ""
     # строки «Описания» этого снимка – ожидания проверки текста перед Hub (ADR-0123 п. 4.2): то же представление, что
     # у тела, sca_text.description_lines
     hub_lines, research_lines = sca_text.description_lines(vulns)
@@ -1222,7 +1239,8 @@ def sca_defect(db: Database | ScaSnapshot, store: FeedStore, project_id: int, f:
                   legacy_text_sig=legacy_text_sig, legacy_text_sig_v4=legacy_text_sig_v4,
                   target_basis=sca_text.BASIS_LABELS.get(target.basis, ""),
                   check={"state": check.state, "detail": check.detail, "affected": check.affected} if check else None,
-                  sources=sources, problems=problems, cautions=cautions, text_sig=text_sig, version_sig=version_sig,
+                  sources=sources, problems=problems, cautions=cautions, marks=marks, foreign=bool(foreign or free_foreign),
+                  next_step=next_step(kinds, target.version), advised_target=advised, text_sig=text_sig, version_sig=version_sig,
                   explanation_sig=_sig(explanation), version_confirm_sig=version_confirm,
                   residual=residual, residual_confirm_sig=residual_confirm, residual_shown_sig=residual_shown,
                   residual_unsourced=residual_unsourced, research_revision=research_revision,
@@ -1248,6 +1266,33 @@ def sca_defect(db: Database | ScaSnapshot, store: FeedStore, project_id: int, f:
     result["title"] = title
     result["body"] = body
     return result
+
+
+# первое, что мешает выдать дефект: фраза, надпись действия и поле или страница, куда оно ведёт (бэклог 107)
+NEXT_STEPS = {
+    "no_ids": (i18n.N_("У уязвимостей набора нет публичного идентификатора."), i18n.N_("Открыть компоненты"), "components"),
+    "target": (i18n.N_("Нет целевой версии."), i18n.N_("Указать версию"), "#package-target"),
+    "not_newer": (i18n.N_("Целевая версия {target} не новее текущей."), i18n.N_("Указать другую версию"), "#package-target"),
+    "no_fix": (i18n.N_("По исследованию не подтверждено, что исправленной версии нет."), i18n.N_("Указать версию"),
+               "#package-target"),
+    "measures": (i18n.N_("Не описаны меры вместо обновления."), i18n.N_("Описать меры"), "#package-recommendation-note"),
+    "residual": (i18n.N_("Не отмечено, что остаточный риск проверен."), i18n.N_("К отметке"),
+                 "#package-residual-checked"),
+    "version": (i18n.N_("Целевая версия {target} не проверена."), i18n.N_("К отметке"), "#package-version-checked"),
+    "draft": (i18n.N_("Объяснение подставлено автоматически и ещё не утверждено."), i18n.N_("К Объяснению"),
+              "#package-explanation"),
+    "empty": (i18n.N_("Нет Объяснения."), i18n.N_("Написать Объяснение"), "#package-explanation"),
+}
+
+
+def next_step(kinds: list[str], target: str) -> dict | None:
+    """Что сделать первым, чтобы дефект был готов: {kind, text, action, href, more} – more: сколько замечаний ещё
+    останется. Замечаний нет – None. Полный перечень – в «Перед выдачей дефекта»."""
+    if not kinds:
+        return None
+    text, action, href = NEXT_STEPS[kinds[0]]
+    return {"kind": kinds[0], "text": i18n._(text, target=target), "action": i18n._(action), "href": href,
+            "more": len(kinds) - 1}
 
 
 def other_language(lang: str | None = None) -> str:
@@ -1340,8 +1385,8 @@ def _target_note(agent_version: str, target: sca_text.Target, decision: str = ""
     причину называет сам блок дефекта."""
     if (target.basis == "legacy" and target.version and decision in ("agree", "disagree") and defect_state in ("ok", "text")
             and defect_target != target.version):
-        return i18n._("Совет агента – {version}: в дефект версия сейчас не уйдёт. Нужны «Согласен» в наборе и ответ "
-                      "агента по всем его находкам, иначе укажите версию сами", version=target.version)
+        return i18n._("Совет агента – {version}: в дефект версия сейчас не уйдёт. Нужны «Согласен с агентом» в наборе и "
+                      "ответ агента по всем его находкам, иначе укажите версию сами", version=target.version)
     word = TARGET_NOTE_BASIS.get(target.basis, "")
     if not word or not agent_version or not target.version or agent_version == target.version:
         return ""
@@ -1832,8 +1877,8 @@ def _normalized_decision(decision: str, final_verdict: str, agent_verdict: str) 
         raise ReviewRejected(i18n._(NEED_VERDICT))
     if decision == "agree":
         if not agent_verdict:
-            raise HTTPException(status_code=400, detail=i18n._("«Согласен с агентом» можно выбрать, только когда есть "
-                                                               "ответ агента с выводом."))
+            raise HTTPException(status_code=400, detail=i18n._("«Согласен с агентом» можно выбрать, если в карточке "
+                                                               "есть вывод агента, применимый к этой находке."))
         if final_verdict and final_verdict != agent_verdict:
             raise HTTPException(status_code=400, detail=i18n._("«Согласен с агентом» означает вывод агента. Чтобы "
                                                                "выбрать другой вывод, отметьте «Своё решение»."))
@@ -2347,7 +2392,9 @@ async def save_package_text(request: Request, project_id: int, finding_id: int):
     """Текст набора дефекта SCA (ADR-0091 п. 13): Объяснение, целевая версия вручную, выбор по AST без соответствия,
     отметки «Версию проверил сам» и «Текст проверен». Одна запись на набор; text_revision – редакция, которую видел
     человек (другая – 409, введённое не теряется). Отметки сохраняются подписью того, что проверено, и теряют силу,
-    когда версия, её проверка или Объяснение меняются."""
+    когда версия, её проверка или Объяснение меняются. Действующая отметка в карточке показана строкой, без флажка:
+    форма её не присылает, и сохранение неизменённого текста её не стирает (бэклог 107); правка текста дефекта, хотя
+    бы пустой строки, – стирает."""
     form = await request.form()
     revision = _form_int(form.get("text_revision")) or 0
     explanation = str(form.get("explanation") or "").replace("\r\n", "\n")
@@ -2365,8 +2412,10 @@ async def save_package_text(request: Request, project_id: int, finding_id: int):
     shown_residual = str(form.get("residual_shown") or "")
     # черновик формы при отказе (К11); unsaved_explanation показывается и там, где формы набора нет («без дефекта»)
     no_fix = str(form.get("no_fix") or "") == "1"  # «Исправленной версии нет – меры вместо обновления» (ADR-0101)
+    # next_step посчитан по сохранённому тексту, а в форме – отклонённый: его действие может вести к отметке, которой в
+    # этой форме нет. Что исправить, говорит причина отказа
     text_draft = {"explanation": explanation, "manual_target": manual, "unsaved_explanation": explanation,
-                  "recommendation_note": recommendation_note, "no_fix": no_fix}
+                  "recommendation_note": recommendation_note, "no_fix": no_fix, "next_step": None}
 
     def apply():
         project_or_404(request, project_id)
@@ -2386,10 +2435,28 @@ async def save_package_text(request: Request, project_id: int, finding_id: int):
             raise ReviewRejected(i18n._("Укажите целевую версию или отметьте «Исправленной версии нет» – одно из двух."))
         basis = "no_fix" if no_fix else ("manual" if manual else "")
         assert basis in sca_text.TARGET_BASES
+        place = snap.placed.get(hub_id) or {}
+        set_no = int(place.get("set_no") or 0)
+        stored = snap.package_text(set_no) or {}
+        # прежние подписи отметок идут в расчёт вместе с новым текстом: marks – какие из них к нему относятся
         draft = {"explanation": explanation, "target_version": manual, "target_basis": basis,
-                 "ast": ast, "recommendation_note": recommendation_note}
+                 "ast": ast, "recommendation_note": recommendation_note,
+                 **{name: stored.get(name) for name in ("version_checked_sig", "residual_checked_sig", "text_checked_sig")}}
         view = sca_defect(snap, store_of(request), project_id, f, snap.review, override=draft)
-        set_no = int(view.get("set_no") or 0)
+        # Подписи прежнего формата текста пустых строк и отступов не различают: по ним узнаётся неизменённый текст
+        # (ADR-0149 п. 6), а не правка. Поэтому отметка остаётся, только если правка не изменила и сам текст дефекта
+        # (text_sig – о собранном тексте; body пуст, пока дефект не готов, и правки не показал бы)
+        saved_view = sca_defect(snap, store_of(request), project_id, f, snap.review)
+        unchanged = view.get("text_sig") == saved_view.get("text_sig")
+        marks = (view.get("marks") or {}) if unchanged else {}
+
+        def mark_sig(kind: str, confirmed: bool) -> str:
+            """Подпись отметки для записи: поставленная сейчас – новая; действующей отметки карточка флажком не
+            показывает и форма её не присылает – остаётся прежняя; текст или проверка сменились – пусто."""
+            if confirmed:
+                return str(view.get(f"{kind}_confirm_sig") or "")
+            return str(stored.get(f"{kind}_checked_sig") or "") if marks.get(kind) else ""
+
         if shown_ref is not None and (shown_ref != snap.input_ref or (shown_set or 0) != set_no):
             raise StaleReview(i18n._("Находку перенесли в другой набор дефекта."), "text")
         # пакет изменился после открытия формы (исследование, решение компонента, состав, номер) или отпечатка нет:
@@ -2404,9 +2471,9 @@ async def save_package_text(request: Request, project_id: int, finding_id: int):
         saved = db.save_sca_package_text(
             project_id, snap.input_ref, set_no, expect_revision=revision, explanation=explanation, ast=ast,
             target_version=manual, target_basis=basis,
-            version_checked_sig=view.get("version_confirm_sig", "") if confirm_version else "",
-            text_checked_sig=view.get("text_confirm_sig", "") if confirm_text else "", text_sig="", member=hub_id,
-            residual_checked_sig=view.get("residual_confirm_sig", "") if confirm_residual else "",
+            version_checked_sig=mark_sig("version", confirm_version),
+            text_checked_sig=mark_sig("text", confirm_text), text_sig="", member=hub_id,
+            residual_checked_sig=mark_sig("residual", confirm_residual),
             recommendation_note=recommendation_note, expect_fp=snap.fingerprint)
         fresh = db.sca_snapshot(project_id, hub_id)
         result = sca_defect(fresh, store_of(request), project_id, f, fresh.review)

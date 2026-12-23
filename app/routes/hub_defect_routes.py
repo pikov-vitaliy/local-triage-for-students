@@ -42,7 +42,7 @@ import json
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from app import defect, defect_check, defect_drafts, hub_defects, hub_onboarding, hub_ops, hub_status, hub_sync, i18n
+from app import defect, defect_check, defect_drafts, defect_where, hub_defects, hub_onboarding, hub_ops, hub_status, hub_sync, i18n
 from app.db import Database, finding_data_sig, hub_verdict, loads, text_hash
 from app.models import Finding
 from app.routes.common import db_of, project_or_404, redirect, register_messages, render, settings_of, web_of
@@ -136,6 +136,15 @@ def sca_expect(view: dict, component: str) -> dict:
             "expected_research": list(description.get("research") or []),
             "component": str(component or ""), "target": str(view.get("target") or ""),
             "no_fix": bool(view.get("no_fix"))}
+
+
+def block_target(snap, f: Finding, view: dict) -> dict:
+    """Сведения для версии в служебном блоке Hub – из снимка набора, по которому собран текст (бэклог 143): имена компонента, по
+    которым в тексте узнаётся своя строка обновления, «Исправленной версии нет», целевая версия и готовность набора – чтобы
+    назвать расхождение с текстом. Имя из выгрузки стоит в текстах, собранных до сведений Hub о библиотеке."""
+    return {"components": [f.package_display_name, f.package_name, f.component],
+            "target": str(view.get("target") or ""), "ready": bool(view["ready"]),
+            "no_fix": (snap.package_text(view["set_no"]) or {}).get("target_basis") == "no_fix"}
 
 
 def sca_text_problems(db: Database, project_id: int, text: str, expect: dict, c=None) -> list[str]:
@@ -844,6 +853,7 @@ def _update_sca(request: Request, db: Database, project_id: int, row: dict, targ
             "number_keys": [sca_card.set_key(f, view["set_no"])],
             "warnings": warnings + list(view.get("warnings") or []),
             "anchor": f.hub_id, "fingerprint": snap.fingerprint, "expect": sca_expect(view, f.package_display_name),
+            "block_target": block_target(snap, f, view),
             "require_reviewed": False}
 
 
@@ -1435,7 +1445,8 @@ def _prepare_sca(request: Request, project: dict, finding_id: int, shown_revisio
     return {"kind": "SCA", "f": f, "number": int(view["number"]), "summary": view["title"], "body": view["body"],
             "targets": targets, "left_out": left_out, "warnings": list(view.get("warnings") or []),
             "number_keys": [sca_card.set_key(f, view["set_no"])], "require_reviewed": False,
-            "fingerprint": snap.fingerprint, "expect": sca_expect(view, f.package_display_name)}
+            "fingerprint": snap.fingerprint, "expect": sca_expect(view, f.package_display_name),
+            "block_target": block_target(snap, f, view)}
 
 
 
@@ -1520,7 +1531,8 @@ async def _blank(request: Request, project_id: int, finding_id: int, kind: str):
                                      anchor_hub_id=f.hub_id, targets=prepared["targets"],
                                      number_keys=prepared["number_keys"], command_text=prepared["body"],
                                      hub_url=settings.hub_url, app_id=app_id, left_out=prepared["left_out"],
-                                     warnings=prepared["warnings"], source_fingerprint=prepared.get("fingerprint", ""))
+                                     warnings=prepared["warnings"], source_fingerprint=prepared.get("fingerprint", ""),
+                                     blank_json=hub_defects.block_target_json(prepared.get("block_target")))
         return row
 
     as_json = wants_json(request)
@@ -1672,7 +1684,7 @@ def _sca_expect_at_create(request: Request, project_id: int, row: dict) -> dict:
     store = store_of(request)
     # предпросмотр мог быть собран на другом языке интерфейса (ADR-0158): тело сверяется с обеими сборками, ожидания
     # проверки – от сборки на языке предпросмотра (сначала – на действующем языке)
-    want = text_hash(defect.body_key(row.get("command_text")))
+    want = defect_where.body_of(row.get("command_text"))
     both = defect.in_both_languages(lambda: sca_card.sca_defect(snap, store, project_id, f, snap.review))
     first = 0 if i18n.current() == "ru" else 1
     views = [both[first], both[1 - first]]
@@ -1681,7 +1693,7 @@ def _sca_expect_at_create(request: Request, project_id: int, row: dict) -> dict:
         raise StaleTarget(i18n._(SCA_CHANGED))
     # тело по снимку другое (например, истёк срок пересмотра решения по компоненту и цель взята из исследования):
     # текст предпросмотра собран по другой цели – «набор изменился», а не нарушение строки обновления
-    same = [v for v in views if text_hash(defect.body_key(v.get("body"))) == want]
+    same = [v for v in views if defect_where.body_of(v.get("body")) == want]
     if not same:
         raise StaleTarget(i18n._(SCA_CHANGED))
     return sca_expect(same[0], f.package_display_name)
@@ -1736,7 +1748,11 @@ async def create_defect(request: Request, project_id: int, defect_id: int):
             raise DefectRefused(str(e)) from None
         # описание – текст приложения и следом блок заготовки Hub как есть (dev30, требование команды:
         # сведения об объекте сканирования остаются; с dev6 по dev29 уходил только текст)
-        description = hub_defects.description_html(str(row.get("command_text") or ""), hub_defects.blank_for_send(row).block)
+        block = hub_defects.blank_for_send(row)
+        # предпросмотр прежней сборки компонента не записал и показал блок без замены: уйти он может, только если менять и нечего
+        if expect and "_block_target" not in blank and block.block != hub_defects.blank_for_send(row, {**expect, "components": [expect["component"]], "ready": True}).block:
+            raise StaleTarget(i18n._(SCA_CHANGED))
+        description = hub_defects.description_html(str(row.get("command_text") or ""), block.block)
         body = hub_defects.create_body(blank, int(row["app_id"] or 0), str(row["summary"]), description, priority,
                                        severity)
         def level_codes(c) -> dict:  # соответствие уровня коду, данное Hub в прочитанных дефектах (ADR-0126 п. 6)

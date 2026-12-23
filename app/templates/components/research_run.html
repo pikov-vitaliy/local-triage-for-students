@@ -1,15 +1,15 @@
 {% extends "base.html" %}
 {% from "macros.html" import icon, project_tabs %}
-{% block title %}{{ _("Получение №{id}", id=run.id) }} · {{ project.name }} · {{ _("Локальный триаж") }}{% endblock %}
+{% block title %}{{ _("Исследование компонентов №{id}", id=run.id) }} · {{ project.name }} · {{ _("Локальный триаж") }}{% endblock %}
 {% block page %}components{% endblock %}
 {% block subnav %}{{ project_tabs(project, counts.total, stats.sca, "components", counts.defects) }}{% endblock %}
-{% block crumbs %}<a href="/">{{ _("Проекты") }}</a><span aria-hidden="true"> / </span><a class="crumb-project" href="/projects/{{ project.id }}">{{ project.name }}</a><span aria-hidden="true"> / </span><a href="/projects/{{ project.id }}/components">{{ _("Компоненты") }}</a><span aria-hidden="true"> / </span><span aria-current="page">{{ _("Получение №{id}", id=run.id) }}</span>{% endblock %}
+{% block crumbs %}<a href="/">{{ _("Проекты") }}</a><span aria-hidden="true"> / </span><a class="crumb-project" href="/projects/{{ project.id }}">{{ project.name }}</a><span aria-hidden="true"> / </span><a href="/projects/{{ project.id }}/components">{{ _("Компоненты") }}</a><span aria-hidden="true"> / </span><span aria-current="page">{{ _("Исследование компонентов №{id}", id=run.id) }}</span>{% endblock %}
 {% block content %}
 <div id="research-run" data-status="/projects/{{ project.id }}/components/research/{{ run.id }}/status">
 <div class="page-head">
   <div>
     <p class="eyebrow">{{ _("Исследование провайдером") }}</p>
-    <h1 data-section="{{ _("Компоненты") }}">{{ _("Получение №{id}", id=run.id) }} <span id="run-state" class="state state-{{ run.state }}">{{ state_labels.get(run.state, run.state) }}</span></h1>
+    <h1 data-section="{{ _("Компоненты") }}">{{ _("Исследование компонентов №{id}", id=run.id) }} <span id="run-state" class="state state-{{ run.state }}">{{ state_labels.get(run.state, run.state) }}</span></h1>
     <p class="muted dot-list"><span>{{ _("исполнитель: {executor}", executor=executor) }}</span><span>{{ _("модель") }} <span class="mono">{{ consent.model }}</span></span><span>{{ _("поиск по источникам") if consent.search_mode != "none" else _("без поиска по источникам") }}</span><span>{{ _("дата среза {date}", date=consent.cutoff_date) }}</span><span>{{ selection_labels.get(consent.selection, consent.selection) }}</span></p>
   </div>
 </div>

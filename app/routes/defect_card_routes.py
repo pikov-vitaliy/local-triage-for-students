@@ -1,5 +1,6 @@
 """HTML-карточка логического дефекта; физические операции остаются в hub_defect_routes."""
 
+import functools
 from difflib import unified_diff
 from urllib.parse import urlencode
 
@@ -128,7 +129,9 @@ def page_context(request, project_id, defect_id):
     hub_obj = confirmed if isinstance(confirmed, dict) else (observed.get("object") if isinstance(observed, dict) else None)
     # «Описание в Hub» – текстовая часть; служебный блок Hub показывается отдельно, очищенный до безопасной разметки
     # (dev30): у дефекта в Hub – его блок, у ещё не созданного – блок заготовки
-    hub_block_html, hub_block_source = hub_defects.block_for_display(owner, hub_obj if isinstance(hub_obj, dict) else None)
+    # тот же снимок решения, с которым блок подготовит «Push в Hub»; подготовка отказывает – версия не заменяется
+    decided = functools.cache(lambda: hub_defects.prepared(flow.update_preparer(request), owner).get("block_target"))
+    hub_block_html, hub_block_source = hub_defects.block_for_display(owner, hub_obj if isinstance(hub_obj, dict) else None, decided)
     # блок Hub выделен – «Описание в Hub» показывает текстовую часть; иначе (блок склеен с текстом или его нет) – все
     # строки описания Hub как есть (ревью dev30, круг 2)
     hub_lines = ((hub_defects.split_description(hub_obj.get("description"))[0].splitlines()
@@ -159,6 +162,8 @@ def page_context(request, project_id, defect_id):
             "back_url": back_url, "back_label": labels[back_fallback], "back_param": back_param,
             "linked": linked_rows(db, project_id, owner, hub_obj, list(targets.values())),
             "hub_lines": hub_lines, "hub_block_html": hub_block_html, "hub_block_source": hub_block_source,
+            "hub_block_note": hub_defects.block_text_note(owner, hub_obj if isinstance(hub_obj, dict) else None, decided)
+            if hub_block_html else "",
             "dropped": db.dropped_findings(project_id, int(owner["id"])),
             "foreign_keys": hub_defects.foreign_number_keys(db, owner) if owner.get("hub_defect_id") else [],
             "number_releases": db.on_connection(lambda c: hub_defects.number_releases_in(c, owner)),

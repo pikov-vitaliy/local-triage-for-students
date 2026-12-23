@@ -1,0 +1,10 @@
+{
+ "archive_bytes": 19787,
+ "commit": "bbfc3a995bc9b8b0d1b350990fa328d5435c67d5",
+ "files": 7,
+ "max_dirpath": 0,
+ "max_relpath": 14,
+ "tar_bytes": 81920,
+ "tree_sha256": "85022d1a4b5b3cb9c5f29313d4a036cdb03a1eaab3cd55b52e32bcceeebe6a82",
+ "unpacked_bytes": 66082
+}

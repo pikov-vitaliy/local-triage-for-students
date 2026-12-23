@@ -141,7 +141,7 @@ def test_component_not_applicable_is_not_offered_and_the_card_says_why(web):  # 
     assert "«не применимо»" in hint and "Своё решение" in hint and "только вашим решением" in hint
     assert "появилась в новой выгрузке" not in hint and "повторите исследование" not in hint
     label = card.split('value="agree" form="review-form"', 1)[0].rsplit("<label", 1)[1]
-    assert "эту уязвимость исследование не проверяло" in label and "Ответа агента по этой библиотеке нет" not in label
+    assert "эту уязвимость исследование не проверяло" in label and "Нет вывода агента" not in label
     before = db.get_review(pid, "73001")
     r = web.client.post(f"/projects/{pid}/sca/findings/{fid}/review", headers=AS_JSON, data={
         **form_fields(card), "decision": "agree", "final_verdict": "false_positive",

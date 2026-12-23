@@ -17,12 +17,14 @@ const binding = require('./binding');
 const cluster = require('./cluster');
 const fsx = require('./fsx');
 const { getJson } = require('./http');
+const { TEXT, portAnswers, takeError } = require('./ports');
+const { pidFile, serverState, serverStop, leftText, unconfirmedText, staleText, databaseAnswer, baseProblem, schemaAnswer, updateProblem } = require('./server');
 const envs = require('./env');
 const metrics = require('./metrics');
 const pg = require('./pg');
 const python = require('./python');
 const stand = require('./stand');
-const { StandError, canonical, pathMargin } = require('./paths');
+const { StandError, canonical, nestedFolders, packagedFiles, pathMargin } = require('./paths');
 const { npmVersionOf } = require('./version');
 const { run, tail, settle } = require('./proc');
 const { t, setLang } = require('./lang');
@@ -155,12 +157,8 @@ function pgEnv() {
 }
 
 /** Порт можно занять: пробная привязка (порт мог зарезервировать Windows, отвечать при этом некому). */
-function canBind(port, host = '127.0.0.1') {
-  return new Promise((resolve) => {
-    const server = net.createServer();
-    server.once('error', () => resolve(false));
-    server.listen({ port, host, exclusive: true }, () => server.close(() => resolve(true)));
-  });
+async function canBind(port, host = '127.0.0.1') {
+  return !(await takeError(port, host));
 }
 
 function freePort(host = '127.0.0.1') {
@@ -174,84 +172,31 @@ function freePort(host = '127.0.0.1') {
   });
 }
 
-function portAnswers(port) {
-  return new Promise((resolve) => {
-    const socket = net.connect({ port, host: '127.0.0.1' });
-    const done = (value) => { socket.destroy(); resolve(value); };
-    socket.setTimeout(800, () => done(false));
-    socket.once('connect', () => done(true));
-    socket.once('error', () => done(false));
-  });
-}
-
 function pgStatus(dir) {
   return run(pg.exe(binDir, 'pg_ctl'), pg.statusArgs(dir), { env: pgEnv(), cwd: home, timeoutMs: 60000 });
 }
 
-/** postmaster.pid каталога: первая строка – номер процесса, четвёртая – порт. Нет файла – null. */
-function pidFile(dir) {
-  try {
-    const lines = fs.readFileSync(path.join(dir, 'postmaster.pid'), 'utf8').split(/\r?\n/);
-    return { pid: Number(lines[0]) || 0, port: Number(lines[3]) || 0 };
-  } catch (error) {
-    if (error.code === 'ENOENT') return null;
-    return { pid: 0, port: 0, unreadable: true }; // файл есть, но не прочитан: остановку он не доказывает
-  }
-}
+const server = serverState({ tools, pgStatus, portAnswers }); // разбор состояния сервера – npm/lib/server.js
 
-const STARTING = /starting up|not yet accepting connections|in recovery mode/i;
-let whoamiError = '';
-
-/**
- * Сервер на каталоге (ревью сборки А, круг 3 и проверка агентами):
- * running – отвечает, и это он; foreign – на порту другой каталог; starting – процесс жив и ещё восстанавливается;
- * unconfirmed – отвечает, но каталог не подтвердить (чаще всего не подходит пароль); elsewhere – сохранённый порт молчит,
- * а сервер отвечает на порту из postmaster.pid; stale – pg_ctl status видит живой процесс из postmaster.pid, но
- * PostgreSQL нигде не отвечает (номер процесса после сбоя достался другой программе); down – не работает.
- * Порт неизвестен (stand.json утрачен) – всё равно pg_ctl status: работающий сервер не принимается за остановленный.
- */
 let codeReal = ''; // физический путь папки кода, проверенный при запуске (Д10)
 let dataState = ''; // последний результат serverOn для pg/data: итог остановки берётся отсюда, а не из голого pg_ctl status
+let dataWhy = ''; // почему он такой: запоминается сразу – следующий разбор и отмена запуска причину стирают
 
 async function serverOn(dir, port) {
   try {
-    const who = await classify(dir, port);
-    if (dir === dataDir) dataState = who;
+    const who = await server.classify(dir, port);
+    if (dir === dataDir) {
+      dataState = who;
+      dataWhy = who === 'unconfirmed' || who === 'stale' ? stateError(who, dir, port).message : '';
+    }
     return who;
   } catch (error) {
-    if (dir === dataDir) dataState = 'error';
+    if (dir === dataDir) {
+      dataState = 'error';
+      dataWhy = error.message;
+    }
     throw error;
   }
-}
-
-async function classify(dir, port) {
-  whoamiError = '';
-  if (port) {
-    const { code, answer } = await tools(['whoami', '--expect-data-dir', dir], port, 60000);
-    if (code === 0) return 'running';
-    if (code === 1) return 'foreign';
-    whoamiError = answer && answer.error ? String(answer.error) : '';
-  }
-  const st = await pgStatus(dir);
-  if (st.code === 3) return 'down';
-  // 4 – каталог не признан кластером: pg_ctl ничего не проверял; ни «остановлен», ни «работает» (ревью круга 6)
-  if (st.code === 4) return 'notcluster';
-  if (st.code !== 0) {
-    throw new StandError(t(`pg_ctl status для ${dir} не ответил штатно (код ${st.code}): состояние сервера неизвестно, ничего ` +
-      'не изменено. Запустите стенд снова; если повторится – переустановите: npx local-triage --reinstall.', `pg_ctl status for ${dir} did not answer normally (code ${st.code}): the server state is unknown, nothing ` +
-      'was changed. Start the stand again; if it happens again, reinstall: npx local-triage --reinstall.'));
-  }
-  if (STARTING.test(whoamiError)) return 'starting';
-  const pf = pidFile(dir);
-  if (port && (await portAnswers(port))) {
-    if (pf && pf.port && pf.port !== port) {
-      const there = await tools(['whoami', '--expect-data-dir', dir], pf.port, 60000);
-      if (there.code === 0) return 'elsewhere';
-    }
-    return 'unconfirmed';
-  }
-  if (pf && pf.port && pf.port !== port && (await portAnswers(pf.port))) return 'elsewhere';
-  return 'stale';
 }
 
 /** Ожидание конца восстановления после сбоя: pg_ctl start -w мог выйти по сроку, а сервер ещё поднимается. */
@@ -271,23 +216,11 @@ async function awaitStartup(dir, port, ms = 300000) {
 }
 
 function unconfirmedError(dir, port) {
-  const auth = /password authentication failed/i.test(whoamiError);
-  return new StandError(t(`На порту ${port} отвечает PostgreSQL, но подтвердить, что это сервер стенда с каталогом ${dir}, не удалось – ` +
-    `${auth ? 'не подходит пароль в secrets/pg.pw' : `ответ: ${whoamiError || 'нет ответа'}`}. Ничего не изменено: порт, ` +
-    `журнал и сервер оставлены как были. ${auth ? 'Верните прежний файл пароля или остановите' : 'Остановите'} сервер ` +
-    `вручную: "${pg.exe(binDir, 'pg_ctl')}" stop -D "${dir}" -m fast`, `PostgreSQL answers on port ${port}, but it could not be confirmed as the stand server with directory ${dir} – ` +
-    `${auth ? 'the password in secrets/pg.pw does not match' : `answer: ${whoamiError || 'no answer'}`}. Nothing was changed: the port, ` +
-    `log and server are left as they were. ${auth ? 'Restore the previous password file or stop' : 'Stop'} the server ` +
-    `manually: "${pg.exe(binDir, 'pg_ctl')}" stop -D "${dir}" -m fast`));
+  return new StandError(unconfirmedText(server.last, { dir, port, pgCtl: pg.exe(binDir, 'pg_ctl') }));
 }
 
 function staleError(dir) {
-  const pf = pidFile(dir) || { pid: 0 };
-  return new StandError(t(`В ${dir} лежит postmaster.pid процесса ${pf.pid}: процесс работает, но PostgreSQL ни на каком ` +
-    'порту не отвечает. Вероятно, файл остался после сбоя, а номер процесса достался другой программе. Проверьте, что ' +
-    `процесс ${pf.pid} – не postgres (Диспетчер задач или ps), удалите файл postmaster.pid и запустите стенд снова.`, `${dir} contains postmaster.pid of process ${pf.pid}: the process is running, but PostgreSQL does not answer on any ` +
-    'port. The file probably remained after a crash and the process number went to another program. Check that ' +
-    `process ${pf.pid} is not postgres (Task Manager or ps), delete postmaster.pid and start the stand again.`));
+  return new StandError(staleText(dir, server.last.pid).join(' '));
 }
 
 function stateError(who, dir, port) {
@@ -323,40 +256,8 @@ async function confirmDown(dir) {
   return down;
 }
 
-/** Остановка только подтверждённого сервера: каталог сверяется по порту до сигнала. */
-async function stopServer(dir, port) {
-  let who = await serverOn(dir, port);
-  if (who === 'starting') who = await awaitStartup(dir, port, 120000);
-  if (who === 'notcluster') return confirmDown(dir); // только «точно остановлен», иначе каталог не трогается
-  if (who === 'elsewhere') return stopServer(dir, pidFile(dir).port);
-  if (who === 'stale' || who === 'starting') {
-    say(stateError(who, dir, port).message);
-    return false;
-  }
-  if (who === 'foreign') {
-    say(t(`На порту ${port} отвечает сервер с другим каталогом данных: сигнал остановки не посылается.`, `A server with a different data directory answers on port ${port}: no stop signal is sent.`));
-    return false;
-  }
-  if (who === 'unconfirmed') {
-    say(t(`Сервер на ${dir} работает, но его каталог не подтверждён: сигнал остановки не посылается.`, `The server on ${dir} is running, but its directory is not confirmed: no stop signal is sent.`));
-    return false;
-  }
-  if (who === 'down') return confirmDown(dir);
-  const binary = pg.exe(binDir, 'pg_ctl');
-  const fast = await run(binary, pg.stopArgs(dir, 'fast'), { env: pgEnv(), cwd: home, timeoutMs: 60000 });
-  if (fast.code !== 0) {
-    // за 30 с сервер на каталоге мог смениться: сигнал – только снова подтверждённому
-    const again = await serverOn(dir, port);
-    if (again === 'running') {
-      say(t('PostgreSQL не остановился штатно за 30 с – останавливаю немедленно.', 'PostgreSQL did not stop normally within 30 s – stopping it immediately.'));
-      await run(binary, pg.stopArgs(dir, 'immediate'), { env: pgEnv(), cwd: home, timeoutMs: 60000 });
-    } else if (again !== 'down') {
-      say(t(`Сервер на ${dir} после штатной остановки не подтверждён: немедленная остановка не посылается.`, `The server on ${dir} is not confirmed after the normal stop: no immediate stop is sent.`));
-      return false;
-    }
-  }
-  return confirmDown(dir);
-}
+const stopServer = serverStop({ serverOn, awaitStartup, confirmDown, say, last: server.last, refusal: (who, dir, port) => stateError(who, dir, port).message,
+  pgStop: (dir, mode) => run(pg.exe(binDir, 'pg_ctl'), pg.stopArgs(dir, mode), { env: pgEnv(), cwd: home, timeoutMs: 60000 }) });
 
 async function ensureStopped(dir, port) {
   const known = port || (pidFile(dir) || {}).port || 0; // порт утрачен вместе со stand.json – он есть в postmaster.pid
@@ -432,7 +333,7 @@ async function initCluster() {
 
 /** --new-database: прежний кластер и его пароль уходят в pg/backups, дальше – как первая установка. */
 async function setAsideCluster() {
-  if (fs.existsSync(dataDir)) {
+  if (pg.present(dataDir)) {
     // прежний сервер мог пережить держатель: переносится только кластер, который точно не работает
     if (pg.passwordReadable(dirs.secrets)) password = pg.ensurePassword(dirs.secrets, true).password;
     if (!(await ensureStopped(dataDir, state.data.pg_port || 0))) {
@@ -441,123 +342,51 @@ async function setAsideCluster() {
         'the postgres processes of this stand and start the stand with --new-database again.'));
     }
   }
-  const pw = path.join(dirs.secrets, 'pg.pw');
-  const backups = path.join(dirs.pg, 'backups');
-  // прошлый перенос прерван: остаток (база или пароль) доносится в ту же копию, новое имя не заводится
-  let name = unfinishedReplaced(backups);
-  if (!name && !fs.existsSync(dataDir) && !fs.existsSync(pw)) {
-    // переносить нечего: первая установка – и выбранная папка кода действует уже сейчас (ревью круга 6)
-    stand.save(state, { phase: 'none', pg_port: 0, code_dir: codeDir, code_dir_real: canonical(codeDir) });
-    return;
-  }
-  let shown = clusterVersion();
-  try { shown = npmVersionOf(shown); } catch { /* версия неизвестна – как есть */ }
-  const meta = (extra) => ({ kind: 'replaced', app_version: clusterVersion(), npm_version: shown, ...extra });
-  if (!name) {
-    fs.mkdirSync(backups, { recursive: true });
-    name = cluster.uniqueBackupName(dirs.pg, `${stamp().replace(/[-:]/g, '').replace('T', '-').slice(0, 13)}-replaced-v${shown}`);
-    fs.mkdirSync(path.join(backups, name)); // эксклюзивно: прежняя копия с тем же именем не открывается заново
-    // метаданные – до переносов: прерванный перенос находится по ним и доводится в эту же копию
-    fs.writeFileSync(path.join(backups, `${name}.json`), `${JSON.stringify(meta({ state: 'moving', password_file: '',
-      created: new Date().toISOString() }), null, 1)}\n`, { flag: 'wx' });
-  }
-  const target = path.join(backups, name);
-  if (fs.existsSync(dataDir)) fsx.renameSync(dataDir, path.join(target, 'data'));
-  const copy = path.join(target, 'pg.pw');
-  if (fs.existsSync(pw)) {
-    // пароль – копией: права до записи, на место – целым; действующий пароль кластера – этот, а несовпадающая копия
-    // (след сбоя прежней версии) отодвигается, но не удаляется
-    if (fs.existsSync(copy) && !fs.readFileSync(copy).equals(fs.readFileSync(pw))) {
-      fsx.renameSync(copy, path.join(target, `pg.pw.prev-${stamp().replace(/[:.]/g, '-')}`));
-    }
-    if (!fs.existsSync(copy)) fsx.writeSecret(copy, fs.readFileSync(pw), (file) => pg.restrictToUser(file));
-    cluster.fsyncDir(target);
-    if (!fs.readFileSync(copy).equals(fs.readFileSync(pw))) { // единственный действующий пароль – только после сверки копии
-      throw new StandError(t(`Копия пароля ${copy} не совпала с ${pw}: исходный файл оставлен. Запустите стенд с --new-database снова.`, `The password copy ${copy} does not match ${pw}: the original file was kept. Start the stand with --new-database again.`));
-    }
-    fsx.rmSync(pw, { force: true });
-  }
-  // новая привязка – до отметки «done»: прерванный после неё запуск уже не ищет незавершённый перенос (ревью круга 6)
-  stand.save(state, { code_dir: codeDir, code_dir_real: canonical(codeDir) });
-  const before = stand.readJson(path.join(backups, `${name}.json`)) || {};
-  stand.writeJsonAtomic(path.join(backups, `${name}.json`), {
-    ...meta({}), app_version: before.app_version || clusterVersion(), npm_version: before.npm_version || shown,
-    state: 'done', password_file: fs.existsSync(copy) ? `${name}/pg.pw` : '', created: before.created || new Date().toISOString(),
-  });
-  // прежняя база ушла в копию: с этого момента действует папка кода нового запуска (ревью круга 5)
-  stand.save(state, { phase: 'none', pg_port: 0, code_dir: codeDir, code_dir_real: canonical(codeDir) });
+  const bound = { code_dir: codeDir, code_dir_real: canonical(codeDir) };
+  const target = cluster.setAside(dirs.pg, path.join(dirs.secrets, 'pg.pw'), { version: clusterVersion(), restrict: pg.restrictToUser, rebind: () => stand.save(state, bound) });
+  // прежняя база ушла в копию (или её не было): с этого момента действует папка кода нового запуска (ревью кругов 5–6)
+  stand.save(state, { phase: 'none', pg_port: 0, ...bound });
+  if (!target) return;
   password = '';
   say(t(`Прежняя база перенесена в ${target}; создаю новую.`, `The previous database was moved to ${target}; creating a new one.`));
-}
-
-/** Копия --new-database, перенос в которую прервался: метаданные с state «moving» и папка на месте. */
-function unfinishedReplaced(backups) {
-  let names = [];
-  try { names = fs.readdirSync(backups); } catch { return ''; }
-  for (const file of names.filter((n) => n.endsWith('.json') && !n.endsWith('.files.json')).sort()) {
-    const name = file.slice(0, -'.json'.length);
-    const meta = stand.readJson(path.join(backups, file)) || {};
-    const dir = path.join(backups, name);
-    if (meta.kind !== 'replaced' || meta.state !== 'moving' || !fs.existsSync(dir)) continue;
-    // продолжать – только если перенос начался: в копии уже есть база или пароль, либо pg/data уже нет; пустая копия
-    // (прервано сразу после создания) убирается, новая получит своё время и версию (проверка агентами, круг 7)
-    if (fs.existsSync(path.join(dir, 'data')) || fs.existsSync(path.join(dir, 'pg.pw')) || !fs.existsSync(dataDir)) return name;
-    try {
-      fs.rmdirSync(dir);
-      fs.rmSync(path.join(backups, file), { force: true });
-    } catch { /* не пуста – оставить как есть */ }
-  }
-  return '';
 }
 
 /** Версия стенда, работавшего с этой базой: метка самого кластера главнее stand.json – после ручного возврата копии
  * рядом может лежать stand.json другой версии (ревью круга 5). */
 function clusterVersion() {
-  try {
-    const own = fs.readFileSync(path.join(dataDir, 'local-triage.version'), 'utf8').trim();
-    if (own) return own;
-  } catch { /* метки нет */ }
-  return state.data.last_good_version || 'unknown';
+  return (fsx.contentOf(path.join(dataDir, 'local-triage.version')) || '').trim() || state.data.last_good_version || 'unknown';
 }
 
 function lost(why) {
-  return new StandError(t(`${why} Это прежняя установка стенда, и пустую базу вместо неё стенд сам не создаёт. Прежние базы – в ` +
-    `${path.join(dirs.pg, 'backups')}. Начать с новой базы: запустите стенд с ключом --new-database.`, `${why} This is an existing stand installation, and the stand does not replace it with an empty database by itself. Previous databases are in ` +
-    `${path.join(dirs.pg, 'backups')}. To start with a new database, run the stand with --new-database.`));
+  return cluster.lost(dirs.pg, why);
 }
 
 /** Прежние копии есть. Нет папки – нет копий; не прочиталась – отказ: иначе прежняя установка стала бы первой. */
 function backupsPresent() {
-  try {
-    return fs.readdirSync(path.join(dirs.pg, 'backups')).length > 0;
-  } catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw new StandError(t(`Папка прежних копий ${path.join(dirs.pg, 'backups')} не читается (${error.code}): стенд не решает, ` +
-      'первая это установка или прежняя. Проверьте права на папку и запустите стенд снова.', `The previous copies folder ${path.join(dirs.pg, 'backups')} cannot be read (${error.code}): the stand cannot tell ` +
-      'whether this is a first or an existing installation. Check the folder permissions and start the stand again.'));
-  }
+  return fsx.namesIn(path.join(dirs.pg, 'backups')).length > 0;
+}
+
+async function schemaState(port) {
+  const got = schemaAnswer(await tools(['status'], port));
+  if (got.error) throw new StandError(t(`Состояние схемы базы не прочитано: ${got.error}`, `Could not read the database schema state: ${got.error}`));
+  return got;
 }
 
 async function preparePostgres() {
   pg.installBinaries(pg.nativeDir(packageDir), binDir, process.platform, { force: Boolean(opts.reinstall) });
   fs.mkdirSync(dirs.pg, { recursive: true });
   // пароль прежнего кластера – до разбора состояния: подтвердить каталог временного сервера без него нельзя
-  const pwFile = path.join(dirs.secrets, 'pg.pw');
-  if (fs.existsSync(pwFile)) {
-    if (pg.passwordReadable(dirs.secrets)) password = pg.ensurePassword(dirs.secrets, true).password;
-    else if (fs.existsSync(dataDir) && !opts.newDatabase) {
-      throw new StandError(t(`Файл пароля базы ${pwFile} повреждён, а кластер на месте: к базе не подключиться. Начать с новой ` +
-        'базы: запустите стенд с ключом --new-database (прежняя база останется в pg/backups).', `The database password file ${pwFile} is damaged, but the cluster is in place: cannot connect to the database. To start with a new ` +
-        'database, run the stand with --new-database (the previous database stays in pg/backups).'));
-    }
+  // (повреждённый файл – отказ до любых изменений)
+  if (pg.present(path.join(dirs.secrets, 'pg.pw')) && (pg.passwordReadable(dirs.secrets) || (pg.present(dataDir) && !opts.newDatabase))) {
+    password = pg.ensurePassword(dirs.secrets, true).password;
   }
   await cluster.recover(dirs.pg, { ensureStopped, verify: (dir, required) => pg.checkMajor(dir, required) }, say);
   checkStop();
   if (opts.newDatabase) {
-    if (fs.existsSync(dataDir)) pg.checkCluster(dataDir); // чужая мажорная версия – отказ до изменения папки (§3.4)
+    if (pg.present(dataDir)) pg.checkCluster(dataDir); // чужая мажорная версия – отказ до изменения папки (§3.4)
     await setAsideCluster();
   }
-  if (!fs.existsSync(dataDir)) {
+  if (!pg.present(dataDir)) {
     // база уже создавалась (db-created) или работала (ready): пропавший каталог – утрата, а не первая установка
     if (state.data.phase === 'ready' || state.data.phase === 'db-created') throw lost(t(`Каталога базы ${dataDir} нет.`, `Database directory ${dataDir} is missing.`));
     stand.save(state, { phase: 'none' });
@@ -568,7 +397,7 @@ async function preparePostgres() {
   pgPort = state.data.pg_port || 0;
   let who = await serverOn(dataDir, pgPort);
   if (who === 'elsewhere') { // сохранённый порт устарел (stand.json утрачен или старый): сервер – на порту из postmaster.pid
-    pgPort = pidFile(dataDir).port;
+    pgPort = server.last.serverPort;
     who = await serverOn(dataDir, pgPort);
   }
   if (who === 'starting') who = await awaitStartup(dataDir, pgPort);
@@ -599,21 +428,10 @@ async function preparePostgres() {
   checkStop();
   const create = state.data.phase === 'none' || state.data.phase === 'db-creating';
   if (state.data.phase === 'none') stand.save(state, { phase: 'db-creating' });
-  const { code, answer, result } = await tools(['ensure-database', '--expect-data-dir', dataDir, ...(create ? ['--create'] : [])], pgPort);
-  if (code === 1 && answer && answer.match === false) {
-    throw new StandError(t(`Сервер на порту ${pgPort} – не кластер этого стенда (${answer.data_directory}): записи не было.`, `The server on port ${pgPort} is not this stand's cluster (${answer.data_directory}): nothing was written.`));
-  }
-  if (code === 1 && answer && !answer.exists) throw lost(t('Базы triage в кластере нет.', 'The cluster has no triage database.'));
-  if (code !== 0 || !answer) throw new StandError(t(`База не подготовлена: ${answer && answer.error ? answer.error : tail(result.stderr, 8)}`, `The database is not prepared: ${answer && answer.error ? answer.error : tail(result.stderr, 8)}`));
+  const base = baseProblem(databaseAnswer(await tools(['ensure-database', '--expect-data-dir', dataDir, ...(create ? ['--create'] : [])], pgPort)), pgPort);
+  if (base) throw base.lost ? lost(base.text) : new StandError(base.text);
   if (create) stand.save(state, { phase: 'db-created' });
-  // один ответ: 0 – готова или пуста, 1 – migrate, newer, foreign; ошибка команды – отказ сразу (§3.4, ревью круга 6)
-  const first = await tools(['status'], pgPort);
-  if (!first.answer || first.answer.error || (first.code !== 0 && first.code !== 1)) {
-    throw new StandError(t(`Состояние схемы базы не прочитано: ${first.answer && first.answer.error ? first.answer.error
-      : tail(first.result.stderr || first.result.stdout, 8)}`, `Could not read the database schema state: ${first.answer && first.answer.error ? first.answer.error
-      : tail(first.result.stderr || first.result.stdout, 8)}`));
-  }
-  const st = first.answer;
+  const st = await schemaState(pgPort);
   if (st.state === 'empty' && state.data.phase === 'ready') throw lost(t('База пуста.', 'The database is empty.'));
   if (st.state === 'newer') {
     throw new StandError(t(`Схема базы (${st.schema}) новее этой версии стенда (${st.expected}). Запустите новую версию: npx local-triage@latest.`, `The database schema (${st.schema}) is newer than this stand version (${st.expected}). Run the new version: npx local-triage@latest.`));
@@ -633,7 +451,7 @@ async function preparePostgres() {
         if (dir !== dataDir) tempServer = { dir, port };
         await startServer(dir, port, dir === dataDir ? 'postgres.log' : 'postgres-next.log');
       },
-      status: (port) => tools(['status'], port).then((r) => r.answer || {}),
+      status: schemaState,
       migrate: (port) => toolOk(['migrate'], port, t('Миграция схемы не выполнена', 'Schema migration not performed')),
       syncOnly: async (dir) => {
         const r = await run(pg.exe(binDir, 'initdb'), pg.syncOnlyArgs(dir), { env: pgEnv(), cwd: home, timeoutMs: 600000 });
@@ -644,50 +462,42 @@ async function preparePostgres() {
     }, say);
     say(t(`Схема обновлена; база до обновления – ${path.join(dirs.pg, 'backups', backup)}.`, `Schema updated; the database from before the update is in ${path.join(dirs.pg, 'backups', backup)}.`));
     // шаг 7: рабочий сервер на новом каталоге – база на месте и схема этой сборки, только потом приложение
-    const again = await tools(['ensure-database', '--expect-data-dir', dataDir], pgPort);
-    if (again.code !== 0) throw new StandError(t('После обновления схемы база triage не найдена на рабочем сервере.', 'After the schema update the triage database was not found on the working server.'));
-    const now = await tools(['status'], pgPort);
-    if (!now.answer || now.answer.state !== 'ok') {
-      throw new StandError(t(`После обновления схемы база в состоянии «${now.answer ? now.answer.state : 'неизвестно'}».`, `After the schema update the database is in the "${now.answer ? now.answer.state : 'unknown'}" state.`));
-    }
+    const again = databaseAnswer(await tools(['ensure-database', '--expect-data-dir', dataDir], pgPort));
+    const problem = updateProblem(again, again ? null : await schemaState(pgPort));
+    if (problem) throw new StandError(problem);
   }
 }
 
 // ---------------------------------------------------------------- файлы приложения
 
-function manifestFiles() {
-  const file = path.join(packageDir, 'npm', 'files.manifest');
-  const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-  return lines.filter((l) => l.startsWith('app/') || l.startsWith('examples/'));
-}
-
 /** <версия>/app-root – копия app/ и examples/ из пакета; build.json – рядом с app/ (app/build_info.py). */
 function syncAppRoot() {
   const target = path.join(dirs.base, 'app-root');
-  const files = manifestFiles();
+  const files = packagedFiles(packageDir);
   const digest = crypto.createHash('sha256');
   const build = path.join(packageDir, 'npm', 'build.json');
-  for (const name of files.concat(fs.existsSync(build) ? ['npm/build.json'] : [])) {
+  const hasBuild = fsx.present(build);
+  for (const name of files.concat(hasBuild ? ['npm/build.json'] : [])) {
     digest.update(name).update('\0').update(fs.readFileSync(path.join(packageDir, name))).update('\0');
   }
   const fingerprint = digest.digest('hex');
   const marker = path.join(dirs.base, 'app-root.json');
   const intact = () => files.every((name) => {
     try { return fs.readFileSync(path.join(target, name)).equals(fs.readFileSync(path.join(packageDir, name))); } catch { return false; }
-  }) && (!fs.existsSync(build) || (() => {
+  }) && (!hasBuild || (() => {
     try { return fs.readFileSync(path.join(target, 'build.json')).equals(fs.readFileSync(build)); } catch { return false; }
   })());
   // отпечаток – по источнику, поэтому и сама копия сверяется: пропавший или усечённый файл – пересборка (ревью круга 6)
-  if (!opts.reinstall && fs.existsSync(target) && (stand.readJson(marker) || {}).sha256 === fingerprint && intact()) return target;
+  if (!opts.reinstall && fsx.present(target) && (stand.readJson(marker) || {}).sha256 === fingerprint && intact()) return target;
   fsx.removeLeftovers(path.dirname(target), path.basename(target));
   const tmp = `${target}.tmp-${process.pid}`;
   for (const name of files) {
     fs.mkdirSync(path.dirname(path.join(tmp, name)), { recursive: true });
     fs.copyFileSync(path.join(packageDir, name), path.join(tmp, name));
   }
-  if (fs.existsSync(build)) fs.copyFileSync(build, path.join(tmp, 'build.json'));
+  if (hasBuild) fs.copyFileSync(build, path.join(tmp, 'build.json'));
   const old = `${target}.old-${process.pid}`;
-  if (fs.existsSync(target)) fsx.renameSync(target, old);
+  if (fsx.present(target)) fsx.renameSync(target, old);
   try {
     fsx.renameSync(tmp, target);
   } catch (error) {
@@ -700,25 +510,8 @@ function syncAppRoot() {
 }
 
 function clusterMarked() {
-  return [dataDir, path.join(dirs.pg, 'next')].some((dir) => fs.existsSync(path.join(dir, 'local-triage.version')) ||
-    fs.existsSync(path.join(dir, binding.FILE)));
-}
-
-function bindingError(bound) {
-  const moved = canonical(bound.path) === canonical(codeDir) && bound.real && bound.real !== canonical(codeDir);
-  if (moved) {
-    return new StandError(t(`Папка кода ${codeDir} теперь указывает на ${canonical(codeDir)}, а база привязана к ${bound.real}. ` +
-      'Верните ссылку на прежнюю папку или запустите стенд с --code-dir прежней папки.', `The code folder ${codeDir} now points to ${canonical(codeDir)}, but the database is bound to ${bound.real}. ` +
-      'Point the link back to the previous folder or start the stand with --code-dir set to the previous folder.'));
-  }
-  return new StandError(t(`Папка кода этой базы – ${bound.path}. Сменить её нельзя: проекты стенда ссылаются на неё. Запустите ` +
-    `стенд с этой папкой (npx local-triage --code-dir "${bound.path}"); другая папка кода – это другой стенд (ключ --home).`, `The code folder of this database is ${bound.path}. It cannot be changed: the stand projects refer to it. Start ` +
-    `the stand with this folder (npx local-triage --code-dir "${bound.path}"); another code folder means another stand (--home).`));
-}
-
-/** Запись о начатой публикации демо – в служебной папке: только по ней стенд узнаёт свой временный каталог и свою метку. */
-function demoRecordFile() {
-  return path.join(home, 'demo-publish.json');
+  return [dataDir, path.join(dirs.pg, 'next')].some((dir) => fsx.present(path.join(dir, 'local-triage.version')) ||
+    fsx.present(path.join(dir, binding.FILE)));
 }
 
 /**
@@ -726,19 +519,17 @@ function demoRecordFile() {
  * его метке тот же токен, а процесс-владелец не живёт. Чужие каталоги и файлы по имени не опознаются и не трогаются.
  */
 function demoLeftovers() {
-  const record = stand.readJson(demoRecordFile());
-  if (!record || !record.dir || !record.token) return;
-  let mark = '';
-  try { mark = fs.readFileSync(path.join(String(record.dir), fsx.MARK), 'utf8').trim(); } catch { mark = ''; }
+  const left = stand.demoRecord(home, codeDir);
+  if (!left) return;
+  const { record, published, mark, shown } = left;
   let alive = false;
   try { process.kill(Number(record.pid), 0); alive = true; } catch (error) { alive = error.code === 'EPERM'; }
   if (alive && Number(record.pid) !== process.pid) return; // другой держатель ещё публикует
   if (mark === record.token) {
     try { fsx.rmSync(String(record.dir), { recursive: true, force: true }, 5000); } catch { return; }
   }
-  const published = path.join(codeDir, 'local-triage-demo', fsx.MARK);
-  try { if (fs.readFileSync(published, 'utf8').trim() === record.token) fs.rmSync(published); } catch { /* метки нет */ }
-  try { fs.rmSync(demoRecordFile(), { force: true }); } catch { /* в следующий раз */ }
+  try { if (shown === record.token) fs.rmSync(published); } catch { /* причина: это уборка, демо с меткой работает так же */ }
+  try { fs.rmSync(stand.demoRecordFile(home), { force: true }); } catch { /* причина: запись останется, уборку повторит следующий запуск */ }
 }
 
 /**
@@ -748,32 +539,27 @@ function demoLeftovers() {
 function publishDemo(demo, target) {
   const tmp = fs.mkdtempSync(path.join(codeDir, DEMO_TMP));
   const token = `local-triage ${process.pid} ${crypto.randomBytes(8).toString('hex')}`;
-  stand.writeJsonAtomic(demoRecordFile(), { dir: tmp, token, pid: process.pid });
+  stand.writeJsonAtomic(stand.demoRecordFile(home), { dir: tmp, token, pid: process.pid });
   fs.writeFileSync(path.join(tmp, fsx.MARK), `${token}\n`);
   try {
     fs.cpSync(demo, tmp, { recursive: true });
     fsx.renameSync(tmp, target);
   } catch (error) {
-    try { fsx.rmSync(tmp, { recursive: true, force: true }, 5000); } catch { /* разберёт demoLeftovers */ }
+    try { fsx.rmSync(tmp, { recursive: true, force: true }, 5000); } catch { /* причина: запись разберёт demoLeftovers */ }
     if (!fs.existsSync(target)) throw error; // демо опубликовал другой стенд с той же папкой кода – своя копия не нужна
-    try { fs.rmSync(demoRecordFile(), { force: true }); } catch { /* разберёт demoLeftovers */ }
+    try { fs.rmSync(stand.demoRecordFile(home), { force: true }); } catch { /* причина: запись разберёт demoLeftovers */ }
     return;
   }
   try { fs.rmSync(path.join(target, fsx.MARK), { force: true }); } catch { /* снимется при следующем запуске */ }
-  try { fs.rmSync(demoRecordFile(), { force: true }); } catch { /* разберёт demoLeftovers */ }
+  try { fs.rmSync(stand.demoRecordFile(home), { force: true }); } catch { /* причина: запись разберёт demoLeftovers */ }
 }
 
 const DEMO_TMP = '.local-triage-demo-';
 
 /** Папка кода и служебная не вложены одна в другую (физические пути): служебные каталоги стенд чистит и заменяет. */
 function checkFoldersApart() {
-  const inside = (a, b) => a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
-  const [c, h] = [canonical(codeDir), canonical(home)];
-  if (inside(c, h) || inside(h, c)) {
-    throw new StandError(t(`Папка кода ${codeDir} и служебная папка ${home} вложены друг в друга: служебные каталоги стенд ` +
-      'чистит и заменяет, а приложение видит всё внутри папки кода. Выберите папки, не вложенные одна в другую.', `The code folder ${codeDir} and the home folder ${home} are nested in each other: the stand cleans and replaces its ` +
-      'service directories, and the app sees everything inside the code folder. Choose folders that are not nested.'));
-  }
+  const nested = nestedFolders(codeDir, home);
+  if (nested) throw nested;
 }
 
 function prepareCodeDir() {
@@ -781,14 +567,15 @@ function prepareCodeDir() {
   // stand.json: тот мог быть утрачен или записан запуском, который потом отказал (Д10, ревью круга 4). Новая привязка
   // пишется в stand.json только когда стенд дошёл до готовности
   const bound = binding.current(home);
-  if (bound && !opts.newDatabase && !binding.matches(bound, codeDir)) throw bindingError(bound);
+  const moved = opts.newDatabase ? null : binding.mismatch(bound, codeDir);
+  if (moved) throw moved;
   checkFoldersApart();
   fs.mkdirSync(codeDir, { recursive: true });
   codeReal = fs.realpathSync.native(codeDir); // физический путь – на всё время работы держателя
   const demo = path.join(appRoot, 'examples', 'demo', 'repos');
   const target = path.join(codeDir, 'local-triage-demo');
   demoLeftovers(); // своя метка в опубликованном демо и свой временный каталог – по записи публикации
-  if (fs.existsSync(demo) && !fs.existsSync(target)) publishDemo(demo, target);
+  if (fsx.present(demo) && !fsx.present(target)) publishDemo(demo, target);
   const margin = pathMargin(codeDir);
   if (process.platform === 'win32') {
     say(t(`Папка кода: ${margin.path} (запас длины пути для самого длинного файла примеров – ${margin.margin} знаков).`, `Code folder: ${margin.path} (path length margin for the longest example file – ${margin.margin} characters).`));
@@ -1015,6 +802,7 @@ async function stopApps() {
 async function shutdown(code = 0, fromMain = false) {
   if (stopping) return;
   stopping = true;
+  const shown = fromMain ? dataWhy : ''; // запуск отказал сам – причину окно уже видело
   if (phase !== 'failed') setPhase('stopping'); // причина отказа остаётся видна ждущему окну
   say(t('Останавливаю стенд…', 'Stopping the stand…'));
   stopCollector();
@@ -1066,6 +854,7 @@ async function shutdown(code = 0, fromMain = false) {
       else if (st.code !== 3) dataState = 'error';
     } catch { dataState = 'error'; }
   }
+  let tried = false; // остановка после восстановления предпринята: чем кончилась, уже сказано
   if (!(pgStarted && pgPort) && dataState === 'starting' && py) {
     // остановка пришла, пока PostgreSQL восстанавливался: ограниченное ожидание конца восстановления, затем штатная
     // остановка подтверждённого сервера (ревью круга 10)
@@ -1076,26 +865,23 @@ async function shutdown(code = 0, fromMain = false) {
       try { who = await serverOn(dataDir, pgPort || state.data.pg_port || 0); } catch { who = 'error'; }
     }
     if (who === 'running') {
+      tried = true;
       const stopped = await tryStop(dataDir, pgPort || state.data.pg_port);
       say(stopped ? t('PostgreSQL остановлен после восстановления.', 'PostgreSQL stopped after recovery.') : t('PostgreSQL остановить не удалось: подробности выше.', 'Could not stop PostgreSQL: see the details above.'));
       if (!stopped) stopIssues += 1;
-      else dataState = 'down';
     }
   }
-  if (!(pgStarted && pgPort) && fs.existsSync(dataDir)) {
+  if (!(pgStarted && pgPort) && !tried && fs.existsSync(dataDir)) {
     // сервер не запускался этим держателем: что с ним, говорит последняя проверка каталога; её не было (отказ раньше,
     // например без файла пароля) – одна проверка сейчас, сигнал не посылается
     if (!dataState && py) {
-      try { await serverOn(dataDir, state.data.pg_port || (pidFile(dataDir) || {}).port || 0); } catch { dataState = 'error'; }
+      const port = state.data.pg_port || (pidFile(dataDir) || {}).port || 0;
+      try { await serverOn(dataDir, port); } catch { /* причина: состояние «error» и отказ запомнил serverOn, их назовёт leftText */ }
     }
-    if (dataState === 'running') {
-      say(t('PostgreSQL стенда оставлен работать: сигнал остановки ему не посылался.', 'The stand PostgreSQL was left running: no stop signal was sent to it.'));
-      stopIssues += 1;
-    } else if (['unconfirmed', 'starting', 'elsewhere', 'process'].includes(dataState)) {
-      say(t('На каталоге базы работает процесс PostgreSQL, но по SQL он не подтверждён: сигнал остановки не посылался.', 'A PostgreSQL process is running on the database directory, but it is not confirmed via SQL: no stop signal was sent.'));
-      stopIssues += 1;
-    } else if (['stale', 'foreign', 'error', 'notcluster'].includes(dataState)) {
-      say(t('Работает ли PostgreSQL стенда, не установлено: сигнал остановки не посылался.', 'Whether the stand PostgreSQL is running could not be determined: no stop signal was sent.'));
+    const why = dataWhy === shown ? '' : dataWhy;
+    const left = leftText(dataState, why);
+    if (left) {
+      say(left);
       stopIssues += 1;
     }
   }
@@ -1116,9 +902,7 @@ async function main() {
     lockServer = await holdLock(opts.lockPort);
   } catch (error) {
     if (error && error.code === 'EADDRINUSE') process.exit(3); // другое окно успело первым: CLI подключится к нему
-    say(t(`Служебный порт стенда ${opts.lockPort} недоступен (${error && error.code ? error.code : error}): вероятно, Windows ` +
-      'зарезервировала его для Hyper-V, WSL или Docker. Запустите стенд с другой служебной папкой: npx local-triage --home <папка>.', `The stand service port ${opts.lockPort} is unavailable (${error && error.code ? error.code : error}): Windows has probably ` +
-      'reserved it for Hyper-V, WSL or Docker. Start the stand with a different home folder: npx local-triage --home <folder>.'));
+    say(TEXT.refused(opts.lockPort, error && error.code ? error.code : error));
     process.exit(4);
   }
   checkFoldersApart(); // до любых записей и чисток: ни один файл в папке кода ещё не тронут (ревью кругов 7–8)
@@ -1151,7 +935,8 @@ async function main() {
   setPhase('starting');
   await preparePostgres();
   const after = binding.fromCluster(home);
-  if (after && !opts.newDatabase && !binding.matches(after, codeDir)) throw bindingError(after);
+  const moved = opts.newDatabase ? null : binding.mismatch(after, codeDir);
+  if (moved) throw moved;
   checkStop();
   stopCollector = metrics.startCollector(dirs.data, (error) => log(`сведения о компьютере не записаны: ${error.message}`));
   say(t('Запускаю приложение…', 'Starting the app…'));

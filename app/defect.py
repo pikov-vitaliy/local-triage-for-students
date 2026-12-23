@@ -632,44 +632,47 @@ def _neutral_phrase(line: str) -> str:
 
 def body_key(text: str) -> str:
     """Тело дефекта (до раздела «Где исправлять», defect_where.body_of) в языконезависимом виде – для сравнения
-    отпечатков текстов дефектов (ADR-0158): английские заголовки разделов, подписи полей, «not specified», строка
-    обновления и стандартная фраза команды заменяются русскими. Тексты одного решения, собранные на разных языках
-    интерфейса, дают один ключ; разные решения остаются разными – меняются только написания из таблиц генератора."""
-    body = defect_where.body_of(str(text or ""))
-    # подписи полей живут только в разделе «Где исправлять», который body_of отрезает: в теле нормализуются одни
-    # заголовки разделов – отдельной строкой (ревью Codex dev38, круги 2–3: «Branch: …» в обосновании – текст)
-    pairs = [(en, ru) for ru, en in defect_where.HEADS.values()]
-    pairs += [(i18n.translate(ru, "en"), ru) for ru, _en in defect_where.HEADS.values()]
-    pairs = sorted({(a, b) for a, b in pairs if a and a != b}, key=lambda x: -len(x[0]))
-    upd_ru, upd_en = defect_where.UPDATE_LINE
-    upd = []
-    for template in dict.fromkeys((upd_en, i18n.translate(upd_ru, "en"))):
-        if template != upd_ru:
-            upd.append(re.compile(re.escape(template).replace(re.escape("{component}"), "(?P<component>.+?)")
-                                  .replace(re.escape("{target}"), "(?P<target>.+)")))
-    out = []
-    first = True
-    in_recs = False  # строка обновления SCA стоит в разделе «Рекомендации»: только там её написание нормализуется
-    recs = set(defect_where.variants(defect_where.HEADS["recommendations"]))
-    for line in body.split("\n"):
-        if first and line.strip():
-            line, first = _neutral_phrase(line), False
-        # только заголовки разделов отдельной строкой: текст оператора (обоснование, рекомендация), даже если похож на
-        # подпись поля или строку обновления, сравнивается буквально (ревью Codex dev38, круги 2–4)
-        for en, ru in pairs:
-            if line == en:
-                line = ru
-                break
-        if line in recs or line == defect_where.HEADS["recommendations"][0]:
-            in_recs = True
-        elif in_recs:
-            for rx in upd:
-                m = rx.fullmatch(line)
-                if m:
-                    line = upd_ru.format(component=m.group("component"), target=m.group("target"))
-                    break
-        out.append(line)
-    return "\n".join(out)
+    отпечатков текстов дефектов SAST (ADR-0158): тексты одного решения, собранные на разных языках интерфейса, дают
+    один ключ. На русское написание меняются только строки, которые пишет генератор, и только на его местах шаблона
+    (_sast_key): такая же отдельная строка в тексте оператора («Description», «Rationale:») – его слова и сравнивается
+    буквально (ревью Codex dev38, круг 5). Текст начинается не с английской стандартной фразы команды – это не
+    английский текст генератора SAST, и в нём не меняется ничего.
+
+    Текст SCA тоже сравнивается буквально: пояснения версии Hub, остаточного риска и строка обновления отличаются от мер
+    оператора только происхождением, а его по одному тексту не узнать. Предпросмотр SCA, собранный на другом языке,
+    узнаётся сравнением с обеими сборками того же снимка (hub_defect_routes._sca_expect_at_create).
+
+    Русский текст функция не меняет, ключи нигде не хранятся: обе стороны сравнения считаются заново из текста."""
+    lines = defect_where.body_of(str(text or "")).split("\n")
+    _sast_key(lines)
+    return "\n".join(lines)
+
+
+def _sast_key(lines: list[str]) -> None:
+    """Места шаблона SAST (_sast_body) в английском тексте: стандартная фраза – первая непустая строка, «Rationale:» –
+    вторая, «Recommendation:» – последняя такая строка, если после неё одни пункты «1) …», «2) …» по порядку. Пункт
+    всегда с номером, поэтому заголовок, процитированный в обосновании, стоит выше настоящего и им не считается."""
+    filled = [i for i, line in enumerate(lines) if line.strip()]
+    if not filled:
+        return
+    phrase = _neutral_phrase(lines[filled[0]])
+    if phrase == lines[filled[0]]:
+        return
+    lines[filled[0]] = phrase
+    if len(filled) < 2 or not _to_russian(lines, filled[1], "reason"):
+        return
+    heads = [i for i in filled[2:] if defect_where.is_head_in(lines[i], "recommendation", "en")]
+    points = [lines[i] for i in filled if heads and i > heads[-1]]
+    if points and all(line.lstrip(" ").startswith(f"{n}) ") for n, line in enumerate(points, 1)):
+        _to_russian(lines, heads[-1], "recommendation")
+
+
+def _to_russian(lines: list[str], at: int, key: str) -> bool:
+    """Строка lines[at] – английский заголовок key: пишется по-русски. Иначе False, строка не меняется."""
+    if not defect_where.is_head_in(lines[at], key, "en"):
+        return False
+    lines[at] = defect_where.HEADS[key][0]
+    return True
 
 
 def in_both_languages(build: Callable[[], Any]) -> list[Any]:

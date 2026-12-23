@@ -490,6 +490,25 @@ def test_pool_timeout_is_down_only_when_server_does_not_answer(db: Database, mon
     assert not isinstance(e.value, postgresql.DatabaseUnavailable)
 
 
+def test_short_wait_is_not_extended_by_the_server_check(db: Database, monkeypatch):
+    """Заданный срок (/healthz, опрос задач) – предел ожидания: проверка сервера новым подключением может длиться дольше."""
+    waits: list[float] = []
+
+    def timed_out(timeout=None):
+        waits.append(timeout)
+        raise postgresql.PoolTimeout("нет соединений")
+
+    def server_answers() -> bool:
+        waits.append(4.0)
+        return False
+
+    monkeypatch.setattr(db._store._pool, "getconn", timed_out)
+    monkeypatch.setattr(db._store, "_server_answers", server_answers)
+    with pytest.raises(DatabaseBusy):
+        db._store.read(lambda c: c.execute("SELECT 1").fetchone(), timeout=2.0)
+    assert waits == [2.0]
+
+
 def test_server_answers_by_new_connection(db: Database, monkeypatch):
     assert db._store._server_answers() is True
     monkeypatch.setattr(db._store, "conninfo", "host=127.0.0.1 port=1 dbname=none connect_timeout=1")

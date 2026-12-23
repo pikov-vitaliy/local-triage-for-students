@@ -3,6 +3,8 @@ import json
 import threading
 import time
 
+import pytest
+
 
 def test_host_memory_scope_and_freshness(tmp_path):
     from app.telemetry import host_snapshot
@@ -14,6 +16,7 @@ def test_host_memory_scope_and_freshness(tmp_path):
     assert host_snapshot(p,now=105)['status']=='unavailable'
 
 
+@pytest.mark.timing
 def test_sampler_snapshot_does_not_wait_for_gpu(tmp_path):
     from app.telemetry import Telemetry
     blocked=threading.Event()

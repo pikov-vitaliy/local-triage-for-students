@@ -50,8 +50,18 @@ def plain_context(project: dict | None, repo_dir, f: Finding, why: str) -> CodeC
 
 
 # поля вердикта модели, которые карточка показывает человеку в «Подробностях разбора»: у вердикта с разбором по
-# шагам – одни, у прежнего формата – другие (тот же признак, что is_v3 в карточке)
+# шагам – одни, у прежнего формата – другие (признак – stepwise, он же is_v3 в карточке)
 MODEL_TEXT_FIELDS = {True: ("what_code_does", "why", "data_flow"), False: ("explanation", "data_flow")}
+
+
+def stepwise(verdict: Any) -> bool:
+    """Вердикт с разбором по шагам (is_v3 в карточке), а не прежнего формата с explanation."""
+    return any(getattr(verdict, name, None) for name in ("why", "what_code_does", "check_by_eye", "terms"))
+
+
+def shown_detail_fields(verdict: Any) -> tuple[str, ...]:
+    """Поля, которые карточка этого вердикта показывает в «Подробностях разбора»."""
+    return MODEL_TEXT_FIELDS[stepwise(verdict)]
 
 
 def label_values(project: dict | None, repo_dir, f: Finding, mask_key: bytes | None, why: str = "",
@@ -88,9 +98,8 @@ def labels_note(project: dict | None, verdict: Any, values: dict[str, str]) -> d
     показанных текстах нет – None."""
     if masked(project) or verdict is None:
         return None
-    stepwise = any(getattr(verdict, name, None) for name in ("why", "what_code_does", "check_by_eye", "terms"))
     found: set[str] = set()
-    for name in MODEL_TEXT_FIELDS[bool(stepwise)]:
+    for name in shown_detail_fields(verdict):
         value = getattr(verdict, name, None)
         for part in (value if isinstance(value, (list, tuple)) else [value]):
             found.update(m.group(0) for m in masking.PLACEHOLDER_RE.finditer(str(part or "")))

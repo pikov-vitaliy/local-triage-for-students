@@ -96,7 +96,9 @@
   </div>
   {% if pending_run %}
   <div class="callout callout-info" id="pending-run" role="status" data-poll="{{ card_base }}/state" data-poll-interval="2000">
-    <p><span class="spinner" aria-hidden="true"></span> <strong>{{ _("Модель разбирает находку") }}</strong> – <a href="/runs/{{ pending_run.id }}">{{ _("прогон №{id}", id=pending_run.id) }}</a>, {{ _("модель") }} <span class="mono">{{ pending_run.model }}</span> ({{ RUN_STATE_LABELS.get(pending_run.state, pending_run.state) }}). {{ _("Карточка обновится, когда придёт ответ.") }}</p>
+    <p><span class="spinner" aria-hidden="true"></span> <strong>{{ _("Модель разбирает находку") }}</strong> – <a href="/runs/{{ pending_run.id }}">{{ _("прогон №{id}", id=pending_run.id) }}</a>, {{ _("модель") }} <span class="mono">{{ pending_run.model }}</span> (<span id="pending-state">{{ pending_run.state_label }}</span>). {{ _("Карточка обновится, когда придёт ответ.") }}</p>
+    {#- секунды меняются каждую секунду: вслух их читать не нужно, поэтому aria-live="off" -#}
+    <p class="small pending-time" id="pending-time" aria-live="off"{% if pending_run.elapsed_s is none and pending_run.usual_s is none %} hidden{% endif %}><span id="pending-elapsed"{% if pending_run.elapsed_s is none %} hidden{% else %} data-elapsed="{{ pending_run.elapsed_s }}"{% endif %}>{% if pending_run.elapsed_s is not none %}{{ _("идёт {time}", time=pending_run.elapsed_s|duration) }}{% endif %}</span><span id="pending-usual"{% if pending_run.usual_s is none %} hidden{% endif %}>{% if pending_run.usual_s is not none %}{{ _("обычно около {time} у этой модели", time=pending_run.usual_s|duration) }}{% endif %}</span></p>
   </div>
   {% endif %}
   {% if verdict %}
@@ -108,6 +110,7 @@
   </div>
   {% if verdict.summary %}<p class="prose verdict-summary"><strong>{{ verdict.summary|model_text(shown_lines) }}</strong></p>{% endif %}
   {#- существенные предупреждения – рядом с итогом и не сворачиваются -#}
+  {% if answer_other_language %}<p class="callout callout-info callout-compact" id="answer-language">{{ _("Ответ модели не на языке интерфейса. На сам вердикт это не влияет. Приложение не повторяет запрос само; новый ответ – кнопкой «Пересмотреть вердикт» в шаге 4.") }}</p>{% endif %}
   {% if no_clone %}
   <div class="callout callout-warn callout-compact" role="note">
     <p><strong>{{ _("Предварительно – модель видела только строку из выгрузки.") }}</strong> {% if f.codebase %}{{ _("Клонируйте") }} <span class="mono">{{ f.codebase }}</span>{% else %}{{ _("Добавьте клон кодовой базы") }}{% endif %} {{ _("и запустите триаж заново") }} (<a href="/projects/{{ project.id }}#step2">{{ _("шаг 2 на странице проекта") }}</a>).</p>
@@ -263,33 +266,8 @@
     {% endif %}
     <p class="code-missing small text-warn" id="code-missing" role="status" aria-live="polite" hidden></p>
   </section>
-</div>
-
-{% if not mask_shown %}
-{#- Текущий файл без масок – под сеткой шагов 1–3, вне закреплённой колонки кода: внутри неё колонка становилась выше
-    экрана, и «строка N» из разбора сдвигала страницу (e2e, с 0.10.0.dev35 – показ без масок по умолчанию) -#}
-<section class="panel code-plain-panel" aria-label="{{ _("Текущий файл в клоне без масок") }}">
-  {#- dev14, ADR-0141: маскирование при показе выключено в параметрах проекта – текущий файл без масок отдельно от среза
-      разбора; ничего о совпадении со срезом не утверждается -#}
-  {% if not mask_shown %}
-  {% if plain_ctx and plain_ctx.status == "ok" and plain_ctx.lines %}
-  <div class="code-plain" id="code-plain">
-    <p class="small"><strong>{{ _("Текущий файл в клоне, без масок") }}</strong> – {{ _("строки {start}–{end}", start=plain_ctx.start_line, end=plain_ctx.end_line) }}. {{ _("Это текущее содержимое файла, а не срез разбора выше: модели код уходит с масками.") }}</p>
-    <div class="code code-wrap" tabindex="0" role="region" aria-label="{{ _("Текущий файл в клоне без масок") }}">
-      <table class="code-table"><tbody>
-      {% for line in plain_ctx.lines %}{% set n = plain_ctx.start_line + loop.index0 %}<tr{% if n == plain_ctx.target_line %} class="is-target"{% endif %}><td class="ln">{% if n == plain_ctx.target_line %}<span class="mark" aria-hidden="true">▶</span>{% endif %}{{ n }}</td><td class="src">{{ line|code_text }}</td></tr>
-      {% endfor %}
-      </tbody></table>
-    </div>
-  </div>
-  {% else %}
-  <p class="muted small" id="code-plain-missing">{% if plain_ctx and plain_ctx.note %}{{ _("Показ без масок включён, но текущий файл из клона не показан: {reason} – виден только срез с масками.", reason=plain_ctx.note|context_note) }}{% else %}{{ _("Показ без масок включён, но текущий файл из клона не показан – виден только срез с масками.") }}{% endif %}</p>
-  {% endif %}
-  {% endif %}
-</section>
-
-{% endif %}
-<div class="route-grid route-grid-aside">
+  {#- Что проверить, термины, рекомендации модели и CWE – справа под вердиктом, рядом с кодом: отдельный ряд под кодом
+      удлинял карточку (бэклог 158, ADR-0162). На узком экране – после кода -#}
   <div class="step-aside" aria-label="{{ _("Шаг 3: что проверить") }}">
     {% if verdict and is_v3 and verdict.check_by_eye %}
     <section class="panel check-panel" aria-labelledby="check-title">
@@ -335,6 +313,30 @@
   </div>
 </div>
 
+{% if not mask_shown %}
+{#- Текущий файл без масок – под сеткой шагов 1–3, вне закреплённой колонки кода: внутри неё колонка становилась выше
+    экрана, и «строка N» из разбора сдвигала страницу (e2e, с 0.10.0.dev35 – показ без масок по умолчанию) -#}
+<section class="panel code-plain-panel" aria-label="{{ _("Текущий файл в клоне без масок") }}">
+  {#- dev14, ADR-0141: маскирование при показе выключено в параметрах проекта – текущий файл без масок отдельно от среза
+      разбора; ничего о совпадении со срезом не утверждается -#}
+  {% if not mask_shown %}
+  {% if plain_ctx and plain_ctx.status == "ok" and plain_ctx.lines %}
+  <div class="code-plain" id="code-plain">
+    <p class="small"><strong>{{ _("Текущий файл в клоне, без масок") }}</strong> – {{ _("строки {start}–{end}", start=plain_ctx.start_line, end=plain_ctx.end_line) }}. {{ _("Это текущее содержимое файла, а не срез разбора выше: модели код уходит с масками.") }}</p>
+    <div class="code code-wrap" tabindex="0" role="region" aria-label="{{ _("Текущий файл в клоне без масок") }}">
+      <table class="code-table"><tbody>
+      {% for line in plain_ctx.lines %}{% set n = plain_ctx.start_line + loop.index0 %}<tr{% if n == plain_ctx.target_line %} class="is-target"{% endif %}><td class="ln">{% if n == plain_ctx.target_line %}<span class="mark" aria-hidden="true">▶</span>{% endif %}{{ n }}</td><td class="src">{{ line|code_text }}</td></tr>
+      {% endfor %}
+      </tbody></table>
+    </div>
+  </div>
+  {% else %}
+  <p class="muted small" id="code-plain-missing">{% if plain_ctx and plain_ctx.note %}{{ _("Показ без масок включён, но текущий файл из клона не показан: {reason} – виден только срез с масками.", reason=plain_ctx.note|context_note) }}{% else %}{{ _("Показ без масок включён, но текущий файл из клона не показан – виден только срез с масками.") }}{% endif %}</p>
+  {% endif %}
+  {% endif %}
+</section>
+
+{% endif %}
 <section class="panel step-panel step-optional" id="step-4" data-route-step="4" aria-labelledby="step-4-title">
   <h2 id="step-4-title" class="step-head"><span class="step-no" aria-hidden="true">4</span> {{ _("Второе мнение и сценарии атак") }} <span class="step-opt">{{ _("необязательно") }}</span></h2>
   <div class="opinion-grid">
@@ -357,7 +359,7 @@
     <section class="opinion ask-panel" id="ask" aria-labelledby="ask-title">
       <details class="opinion-details" data-remember="ask"{% if questions and questions|selectattr("state", "equalto", "pending")|list %} data-force-open{% endif %}>
         <summary><span id="ask-title">{{ _("Вопросы к модели") }}</span>{% if questions %} · {{ questions|length }}{% endif %}</summary>
-        <p class="hint">{{ _("Модель получает тот же код, сведения о находке и свой разбор. Вопрос и ответ сохраняются у находки.") }} {% if ask_profile_external %}<span id="ask-paid">{{ _("Отвечает внешний провайдер «{name}»: каждый вопрос – платный запрос.", name=ask_profile_name) }}</span>{% else %}{{ _("Отвечает модель профиля разбора – на этом компьютере или в сети организации.") }}{% endif %}</p>
+        <p class="hint">{{ _("Модель получает вопрос, тот же код, сведения о находке, свой разбор и до трёх прежних вопросов с ответами. Вопрос и ответ сохраняются у находки.") }} {% if ask_profile_external %}<span id="ask-paid">{{ _("Отвечает внешний провайдер «{name}»: каждый вопрос – платный запрос.", name=ask_profile_name) }}</span>{% else %}{{ _("Отвечает модель на этом компьютере или в сети организации.") }}{% endif %}</p>
         {% if questions %}
         <ol class="qa" id="qa-list">
           {% for q in questions %}
@@ -618,10 +620,19 @@
 {% endif %}
 
 {% if f.kind == "SAST" %}
-{#- Нижняя панель: текущее решение, одна главная кнопка по этапу (data-stage ставит скрипт), «Дальше». Решение
-    выбирают в шаге 5; клавиши n, y, l работают отовсюду. -#}
+{#- Нижняя панель: решение, одна главная кнопка по этапу (data-stage ставит скрипт), «Дальше». Кнопки решения –
+    второй вид переключателей шага 5 (ADR-0162): без name, свой выбор не хранят и ничего не сохраняют – нажатие
+    переключает поле шага 5, состояние рисует routeAccent. Без скрипта вместо них – решение словом и ссылка на шаг 5. -#}
 <div class="action-bar" role="region" aria-label="{{ _("Решение по находке") }}" data-stage=""{% if hub_send and hub_send.fixed %} data-hub-fixed="1"{% if sast_outcome == "false_positive" %} data-fixed-fp="{{ "copy" if entered else "all" }}"{% endif %}{% endif %}>
-  <p class="bar-decision" id="bar-decision"><span class="muted">{{ _("Решение:") }}</span> <strong id="bar-decision-value" data-none="{{ _("не выбрано") }}" data-fp="{{ _("ложное срабатывание") }}" data-tp="{{ _("подтверждаю дефект") }}" data-later="{{ _("отложено") }}">{{ {"false_positive": _("ложное срабатывание"), "true_positive": _("подтверждаю дефект"), "later": _("отложено")}.get(sast_outcome, _("не выбрано")) }}</strong> <a class="bar-link" href="#decision">{{ _("изменить") }}</a></p>
+  <p class="bar-decision no-js-only" id="bar-decision"><span class="muted">{{ _("Решение:") }}</span> <strong>{{ {"false_positive": _("ложное срабатывание"), "true_positive": _("подтверждаю дефект"), "later": _("отложено")}.get(sast_outcome, _("не выбрано")) }}</strong> <a class="bar-link" href="#decision">{{ _("изменить") }}</a></p>
+  <div class="bar-decision js-only" id="bar-choice">
+    {% if legacy_outcome %}<span class="text-warn" id="bar-legacy">{{ _("Прежнее решение «{decision}» – выберите заново", decision=(_("риск принят") if decision == "risk_accepted" else VERDICT_LABELS.get(final_verdict, final_verdict))) }} <a class="bar-link" href="#decision">{{ _("к шагу 5") }}</a></span>{% endif %}
+    <span class="segmented bar-segmented" role="group" aria-label="{{ _("Решение") }}">
+      <button type="button" data-decide="false_positive" aria-pressed="{{ "true" if sast_outcome == "false_positive" else "false" }}">{{ _("Ложное срабатывание") }} <kbd>n</kbd></button>
+      <button type="button" data-decide="true_positive" aria-pressed="{{ "true" if sast_outcome == "true_positive" else "false" }}">{{ _("Подтверждаю дефект") }} <kbd>y</kbd></button>
+      <button type="button" data-decide="later" aria-pressed="{{ "true" if sast_outcome == "later" else "false" }}">{{ _("Отложить") }} <kbd>l</kbd></button>
+    </span>
+  </div>
   <div class="bar-actions">
     <button type="submit" class="btn" form="review-form" name="action" value="save" id="save-bar"{% if sast_outcome != "true_positive" or defect.ready %} hidden{% endif %}>{{ _("Сохранить решение") }}</button>
     {% if hub_send and not hub_send.blocker and not hub_send.in_defect and not hub_send.fixed %}<a class="btn" id="go-send" href="#hub-send"{% if sast_outcome != "false_positive" %} hidden{% endif %}>{{ _("Перейти к отправке") }}</a>{% endif %}
@@ -638,8 +649,8 @@
     </form>
     <button type="submit" class="btn" form="review-form" name="action" value="next" id="next-btn">{{ _("Дальше") }} → <kbd>Ctrl+Enter</kbd></button>
   </div>
-  <p class="small muted bar-hint" id="copy-where" data-ready="{% if go_create %}{{ _("Дефект готов: нажмите «Создать дефект» (шаг 6). Копирование нужно, только если заводите дефект в Hub вручную.") }}{% else %}{{ _("Дефект: текст – в описание дефекта в Hub, заголовок – в его название (шаг 6).") }}{% endif %}" data-fp="{% if hub_send and hub_send.fixed %}{{ _("Ложное срабатывание: у находки в Hub статус «Fixed», менять в Hub нечего.") }}{% elif hub_send and not hub_send.blocker and not hub_send.in_defect %}{{ _("Ложное срабатывание: отправьте статус в Hub (шаг 6); копирование – если вносите вручную.") }}{% else %}{{ _("Ложное срабатывание: скопируйте комментарий и вставьте его в Hub при смене статуса находки (шаг 6).") }}{% endif %}" {% if hub_send and hub_send.fixed %}data-fp-dirty="{{ _("Ложное срабатывание: у находки в Hub статус «Fixed», менять в Hub нечего – сохраните решение.") }}" {% endif %}data-tp="{% if go_create %}{{ _("Подтверждённый дефект: сохраните решение, затем создайте дефект (шаг 6).") }}{% else %}{{ _("Подтверждённый дефект: сохраните решение, затем скопируйте заголовок и текст дефекта (шаг 6).") }}{% endif %}" data-later="{{ _("Отложено: в Hub ничего не переносится, вернитесь к находке позже.") }}" data-none="{{ _("Выберите решение в шаге 5: ложное срабатывание или подтверждённый дефект.") }}" data-dirty="{{ _("Решение изменено: сохраните его (комментарий ложного срабатывания сохраняется и при копировании), затем копируйте текст для Hub.") }}">{% if defect.ready %}{% if go_create %}{{ _("Дефект готов: нажмите «Создать дефект» (шаг 6). Копирование нужно, только если заводите дефект в Hub вручную.") }}{% else %}{{ _("Дефект: текст – в описание дефекта в Hub, заголовок – в его название (шаг 6).") }}{% endif %}{% elif sast_outcome == "false_positive" and hub_send and hub_send.fixed %}{{ _("Ложное срабатывание: у находки в Hub статус «Fixed», менять в Hub нечего.") }}{% if is_draft %} {{ _("Сохраните решение.") }}{% endif %}{% elif sast_outcome == "false_positive" %}{{ _("Ложное срабатывание: скопируйте комментарий и вставьте его в Hub при смене статуса находки (шаг 6).") }}{% elif sast_outcome == "true_positive" %}{% if go_create %}{{ _("Подтверждённый дефект: сохраните решение, затем создайте дефект (шаг 6).") }}{% else %}{{ _("Подтверждённый дефект: сохраните решение, затем скопируйте заголовок и текст дефекта (шаг 6).") }}{% endif %}{% elif sast_outcome == "later" %}{{ _("Отложено: в Hub ничего не переносится, вернитесь к находке позже.") }}{% else %}{{ _("Выберите решение в шаге 5: ложное срабатывание или подтверждённый дефект.") }}{% endif %}</p>
-  <p class="bar-status"><span class="dirty-note small" id="dirty-note" hidden>{{ _("Есть несохранённые изменения") }}</span><span class="take-note small" id="take-note" role="status" aria-live="polite" data-text="{{ _("Решение подставлено – сохраните") }}" hidden></span><span class="copy-status" id="copy-status" role="status" aria-live="polite"></span><span class="unreviewed-note small" id="unreviewed-note" hidden>{{ _("Находка останется непроверенной") }}</span><span class="entered-note small" id="entered-note"{% if not entered %} hidden{% endif %}>{{ _("Внесено в Hub.") }} <button type="submit" class="btn btn-ghost btn-small" form="unenter-form" id="unmark-entered">{{ _("Снять отметку") }}</button></span>{% if hub_defect and hub_defect.unenter %}<span class="small text-warn" id="unenter-defect-row"{% if not entered %} hidden{% endif %}><span id="unenter-defect-text">{{ hub_defect.unenter }}</span> <label class="check"><input type="checkbox" name="defect_confirm" value="1" form="unenter-form" id="unenter-defect-confirm"> {{ _("снять, дефект в Hub останется прежним") }}</label></span>{% endif %}</p>
+  <p class="small muted bar-hint" id="copy-where" data-ready="{% if go_create %}{{ _("Дефект готов: нажмите «Создать дефект» (шаг 6). Копирование нужно, только если заводите дефект в Hub вручную.") }}{% else %}{{ _("Дефект: текст – в описание дефекта в Hub, заголовок – в его название (шаг 6).") }}{% endif %}" data-fp="{% if hub_send and hub_send.fixed %}{{ _("Ложное срабатывание: у находки в Hub статус «Fixed», менять в Hub нечего.") }}{% elif hub_send and not hub_send.blocker and not hub_send.in_defect %}{{ _("Ложное срабатывание: отправьте статус в Hub (шаг 6); копирование – если вносите вручную.") }}{% else %}{{ _("Ложное срабатывание: скопируйте комментарий и вставьте его в Hub при смене статуса находки (шаг 6).") }}{% endif %}" {% if hub_send and hub_send.fixed %}data-fp-dirty="{{ _("Ложное срабатывание: у находки в Hub статус «Fixed», менять в Hub нечего – сохраните решение.") }}" {% endif %}data-tp="{% if go_create %}{{ _("Подтверждённый дефект: сохраните решение, затем создайте дефект (шаг 6).") }}{% else %}{{ _("Подтверждённый дефект: сохраните решение, затем скопируйте заголовок и текст дефекта (шаг 6).") }}{% endif %}" data-later="{{ _("Отложено: в Hub ничего не переносится, вернитесь к находке позже.") }}" data-none="{{ _("Выберите решение здесь или в шаге 5.") }}" data-dirty="{{ _("Решение изменено: сохраните его (комментарий ложного срабатывания сохраняется и при копировании), затем копируйте текст для Hub.") }}">{% if defect.ready %}{% if go_create %}{{ _("Дефект готов: нажмите «Создать дефект» (шаг 6). Копирование нужно, только если заводите дефект в Hub вручную.") }}{% else %}{{ _("Дефект: текст – в описание дефекта в Hub, заголовок – в его название (шаг 6).") }}{% endif %}{% elif sast_outcome == "false_positive" and hub_send and hub_send.fixed %}{{ _("Ложное срабатывание: у находки в Hub статус «Fixed», менять в Hub нечего.") }}{% if is_draft %} {{ _("Сохраните решение.") }}{% endif %}{% elif sast_outcome == "false_positive" %}{{ _("Ложное срабатывание: скопируйте комментарий и вставьте его в Hub при смене статуса находки (шаг 6).") }}{% elif sast_outcome == "true_positive" %}{% if go_create %}{{ _("Подтверждённый дефект: сохраните решение, затем создайте дефект (шаг 6).") }}{% else %}{{ _("Подтверждённый дефект: сохраните решение, затем скопируйте заголовок и текст дефекта (шаг 6).") }}{% endif %}{% elif sast_outcome == "later" %}{{ _("Отложено: в Hub ничего не переносится, вернитесь к находке позже.") }}{% else %}{{ _("Выберите решение здесь или в шаге 5.") }}{% endif %}</p>
+  <p class="bar-status"><span class="bar-live"><span class="dirty-note small" id="dirty-note" hidden>{{ _("Есть несохранённые изменения") }}</span><span class="take-note small" id="take-note" role="status" aria-live="polite" data-text="{{ _("Решение подставлено – сохраните") }}" hidden></span><span class="copy-status" id="copy-status" role="status" aria-live="polite"></span><span class="unreviewed-note small" id="unreviewed-note" hidden>{{ _("Находка останется непроверенной") }}</span></span><span class="entered-note small" id="entered-note"{% if not entered %} hidden{% endif %}>{{ _("Внесено в Hub.") }} <button type="submit" class="btn btn-ghost btn-small" form="unenter-form" id="unmark-entered">{{ _("Снять отметку") }}</button></span>{% if hub_defect and hub_defect.unenter %}<span class="small text-warn" id="unenter-defect-row"{% if not entered %} hidden{% endif %}><span id="unenter-defect-text">{{ hub_defect.unenter }}</span> <label class="check"><input type="checkbox" name="defect_confirm" value="1" form="unenter-form" id="unenter-defect-confirm"> {{ _("снять, дефект в Hub останется прежним") }}</label></span>{% endif %}</p>
   <form method="post" action="{{ card_base }}/entered{{ sel_q }}" id="unenter-form" data-ajax data-include="review-revision" hidden>
     <input type="hidden" name="entered" value="0">
   </form>

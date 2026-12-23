@@ -107,7 +107,11 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """С --e2e ни одной выполненной проверки в браузере – ошибка запуска: зелёный итог без проверок обманчив."""
+    """С --e2e ни одной выполненной проверки в браузере – ошибка запуска: зелёный итог без проверок обманчив. Перечень тестов
+    (--collect-only, его берёт scripts/run_tests.py) ничего и не выполняет. В части параллельного запуска (--part) могут оказаться
+    одни пропускаемые проверки: выполненное этот сценарий считает по всем частям."""
+    if session.config.option.collectonly or session.config.getoption("--part"):
+        return
     if session.config.getoption("--e2e") and exitstatus == 0 and _RAN["passed"] == 0:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
         reporter = session.config.pluginmanager.get_plugin("terminalreporter")

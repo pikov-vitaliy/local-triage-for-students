@@ -51,7 +51,8 @@ ECOSYSTEM_TYPE = {"pypi": "pip", "npm": "npm", "maven": "maven", "nuget": "nuget
 LANGUAGE_BY_SUFFIX = {".py": "Python", ".html": "HTML", ".htm": "HTML", ".js": "JavaScript", ".jsx": "JavaScript",
                       ".mjs": "JavaScript", ".ts": "TypeScript", ".tsx": "TypeScript", ".java": "Java", ".kt": "Kotlin",
                       ".xml": "XML", ".yml": "YAML", ".yaml": "YAML", ".json": "JSON", ".sh": "Shell", ".sql": "SQL",
-                      ".go": "Go", ".rb": "Ruby", ".php": "PHP", ".cs": "C#"}
+                      ".go": "Go", ".rb": "Ruby", ".php": "PHP", ".cs": "C#",
+                      ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++", ".cxx": "C++", ".hpp": "C++", ".hh": "C++"}
 # Semgrep без входа в учётную запись вместо строки кода пишет в extra.lines эту заглушку (все 131 срабатывание
 # тестовых проектов 25.10) – строка берётся из файла клона
 SEMGREP_NO_LINES = "requires login"
@@ -62,6 +63,8 @@ def language_of(file: str, default: str) -> str:
     if name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".dockerfile"):
         return "Dockerfile"
     suffix = name[name.rfind("."):].lower() if "." in name else ""
+    if suffix == ".h" and default.casefold() in ("c++", "cpp"):
+        return default  # расширение общее у C и C++: выбранный C++ главнее таблицы
     return LANGUAGE_BY_SUFFIX.get(suffix, default)
 
 

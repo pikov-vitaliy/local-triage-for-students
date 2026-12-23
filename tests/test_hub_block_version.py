@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import replace
 
 import pytest
 
@@ -14,6 +16,9 @@ from test_hub_defects import AS_JSON, BLANK, SERVICE, blank, create, hub_job, hu
 from test_sca import sca_text_ready
 from test_sca_package_decision import UPD, post_package
 from test_web import prepared, web  # noqa: F401
+
+UNREAD_NOTE = ("В тексте дефекта версия обновления его компонента не распознана: проверьте строку «Обновление … до "
+               "версии …». Версия в служебном блоке Hub оставлена как есть.")
 
 TABLE = ("<table><tbody><tr><th>ID</th><th>Компонент</th><th>Версия исправления</th></tr>"
          "<tr><td><a href=\"https://hub.example/1.0\">73001</a></td><td>pkg:demo</td><td>1.0</td></tr>"
@@ -152,25 +157,29 @@ def test_special_characters_in_target_are_escaped():
     assert hbv.retarget(got.block, "2.0<b>&").places == 0
 
 
-@pytest.mark.parametrize("text, target", [
-    ("Рекомендации\nОбновление demo до версии 2.0", "2.0"),
-    ("Рекомендации\nПереход на Java 17\nОбновление demo до версии 2.0.\n\nИсточники", "2.0"),
-    ("Рекомендации\nОбновление demo до версии 2.0\nОбновление demo до версии 2.0", "2.0"),
-    ("Рекомендации\nОбновление demo до версии 2.0\nОбновление other до версии 3.0", ""),
-    ("Рекомендации\nИсправленной версии нет", ""),
-    ("", ""),
+# причина: с 0.10.0.dev42 версия берётся только из строк про свой компонент (бэклог 143)
+@pytest.mark.parametrize("text, versions", [
+    ("Рекомендации\nОбновление demo до версии 2.0", ("2.0",)),
+    ("Рекомендации\nПереход на Java 17\nОбновление demo до версии 2.0.\n\nИсточники", ("2.0",)),
+    ("Рекомендации\nОбновление demo до версии 2.0\nОбновление demo до версии 2.0", ("2.0",)),
+    ("Рекомендации\nОбновление demo до версии 2.0\nОбновление demo до версии 3.0", ("2.0", "3.0")),
+    ("Рекомендации\nОбновление demo до версии 2.0\nОбновление other до версии 3.0", ("2.0",)),
+    ("Рекомендации\nОбновление other до версии 3.0", ()),
+    ("Рекомендации\nИсправленной версии нет", ()),
+    ("", ()),
 ])
-def test_target_of_text(text, target):
-    assert hbv.target_of(text) == target
+def test_target_of_text(text, versions):
+    assert hbv.text_versions(text, ["demo"]) == versions
 
 
 def test_for_defect_only_sca_and_note_without_target():
     text = "Рекомендации\nОбновление demo до версии 2.0"
-    assert hbv.for_defect("SAST", text, BLOCK).block == BLOCK
-    assert hbv.for_defect("SCA", text, BLOCK).places == 3
-    none = hbv.for_defect("SCA", "Рекомендации\nПерейти на другую библиотеку", BLOCK)
-    assert none.block == BLOCK and none.notes == (hbv.NO_TARGET_NOTE,)
-    assert hbv.for_defect("SCA", "Текст", "<p>нет форм</p>").notes == ()
+    decided = {"components": ["demo"], "target": "", "ready": False, "no_fix": False}
+    assert hbv.for_defect("SAST", BLOCK, decided, text).block == BLOCK
+    assert hbv.for_defect("SCA", BLOCK, decided, text).places == 3
+    none = hbv.for_defect("SCA", BLOCK, decided, "Рекомендации\nПерейти на другую библиотеку")
+    assert none.block == BLOCK and none.notes == (UNREAD_NOTE,)
+    assert hbv.for_defect("SCA", "<p>нет форм</p>", decided, "Текст").notes == ()
 
 
 def test_two_blocks_differing_only_in_version_are_one_block():
@@ -211,8 +220,8 @@ def sca_preview(web):
     hub_job(web, body=SERVICE)
     row = db.hub_defects(pid)[0]
     assert row["state"] == "preview"
-    target = hbv.target_of(row["command_text"])
-    assert target and target != "1.1.1"
+    target = "9.9.9"  # её сохраняет sca_text_ready; из текста не вычисляется: разбор текста проверяют эти же тесты
+    assert target in row["command_text"] and "1.1.1" not in row["command_text"]
     return pid, row, target
 
 
@@ -344,8 +353,7 @@ def test_push_brings_block_to_target_and_is_confirmed(web):
     db = web.app.state.db
     links = ((73001, "SCA_S"), (73002, "SCA_S"))
     fresh = db.hub_defect(row["id"])
-    target = hbv.target_of(fresh["draft_command_text"] or fresh["command_text"])
-    assert target
+    target = "9.9.9"
     first = hub_body(links=links, summary=fresh["summary"],
                      description="<p>Прежний текст</p>" + SCA_BLOCK)
     to_preview(web, pid, row, first)
@@ -457,6 +465,13 @@ def test_pull_sees_edit_in_description_with_two_accepted_blocks():
     assert hub_defects._block_diff(row, {"description": accepted}) == []
 
 
+def unconfirmed_target(web, url: str, target: str = "8.8.8") -> None:
+    """Целевую версию набора поменяли и не подтвердили: набор не готов, готового решения с целью нет."""
+    revision = re.search(r'name="text_revision" value="(\d+)"', web.client.get(url).text).group(1)
+    saved = web.client.post(f"{url}/package-text", headers=AS_JSON, data={"text_revision": revision, "target_version": target})
+    assert saved.status_code == 200 and saved.json()["ready"] is False, saved.text
+
+
 def test_push_without_changes_keeps_the_version_warning(web):
     """Цели нет: заменить нечего, правок нет, но итог называет расхождение."""
     pid, row, url = sca_ready(web)
@@ -473,7 +488,7 @@ def test_push_without_changes_keeps_the_version_warning(web):
     assert act(web, pid, row["id"], "update").status_code == 200
     read_job(web, hub_body(links=links, summary=summary, description=described))
     tab(web, pid)
-    assert "Изменений для отправки нет" in note(db, row["id"]) and hbv.NO_TARGET_NOTE in note(db, row["id"]), note(db, row["id"])
+    assert "Изменений для отправки нет" in note(db, row["id"]) and UNREAD_NOTE in note(db, row["id"]), note(db, row["id"])
 
 
 def test_paragraph_inside_cell_is_not_a_change_and_keeps_two_blocks_as_one():
@@ -503,9 +518,34 @@ def test_stale_create_form_is_refused_when_sent_block_differs(web):
     no_job(web)
 
 
+def test_signature_covers_the_block_that_will_be_sent(web, monkeypatch):
+    """Данные строки те же, а блок из них собран другой (карточка открыта на прежней сборке): подпись другая, «Создать»
+    отказывает и запроса не ставит. Верная подпись той же строки проходит."""
+    pid, row, _target = sca_preview(web)
+    db = web.app.state.db
+    shown = hub_defects.creation_signature(row)
+    original = hub_defects.blank_for_send
+
+    def other(*args, **kwargs):
+        got = original(*args, **kwargs)
+        return replace(got, block=got.block.replace("9.9.9", "9.9.8"))
+
+    monkeypatch.setattr(hub_defects, "blank_for_send", other)
+    assert hub_defects.creation_signature(db.hub_defect(row["id"])) != shown
+    url = f"/projects/{pid}/hub/defects/{row['id']}/create"
+    refused = web.client.post(url, data={"create_snapshot": shown}, headers=AS_JSON)
+    assert refused.status_code == 400 and "Предпросмотр создания изменился" in refused.json()["detail"], refused.text
+    assert db.hub_defect(row["id"]) == row, "строка не менялась"
+    no_job(web)
+    monkeypatch.setattr(hub_defects, "blank_for_send", original)
+    accepted = web.client.post(url, data={"create_snapshot": shown}, headers=AS_JSON)
+    assert accepted.status_code == 200, accepted.text
+    assert hub_job(web, body={"id": 900})["body"]["description"].endswith(original(row).block)
+
+
 @pytest.mark.parametrize("newline", ["\r\n", "\r"])
 def test_target_is_found_with_browser_newlines(newline):
-    assert hbv.target_of(f"Рекомендации{newline}Обновление demo до версии 2.0{newline}{newline}Источники") == "2.0"
+    assert hbv.text_versions(f"Рекомендации{newline}Обновление demo до версии 2.0{newline}{newline}Источники", ["demo"]) == ("2.0",)
 
 
 def test_value_moved_between_cells_is_a_change():

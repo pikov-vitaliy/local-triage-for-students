@@ -1,12 +1,12 @@
 {
   "name": "local-triage",
-  "version": "0.10.0-dev.41",
+  "version": "0.10.0-dev.42",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "local-triage",
-      "version": "0.10.0-dev.41",
+      "version": "0.10.0-dev.42",
       "license": "MIT",
       "bin": {
         "local-triage": "npm/cli.js"

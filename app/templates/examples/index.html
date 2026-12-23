@@ -12,6 +12,7 @@
   <ol class="start-steps">
     <li><strong>{{ _("Модель.") }}</strong> {{ _("На компьютере с видеокартой от 16 ГБ – Ollama:") }} <a href="/settings/providers/new?preset=ollama-local">{{ _("заготовка «Ollama на этом компьютере»") }}</a> {{ _("(модель gpt-oss:20b). Иначе – DeepSeek:") }} <a href="/settings/providers/new?preset=deepseek">{{ _("заготовка DeepSeek") }}</a>{{ _(", нужен свой ключ API с лимитом расхода.") }}</li>
     <li><strong>{{ _("Профиль для примеров.") }}</strong> {{ start.mode }}
+      {% for t in start.traffic %}<p class="small profile-traffic{% if t.tone != "none" %} text-{{ t.tone }}{% endif %}" id="profile-{{ t.id }}">{{ t.text }}{% if t.at %} <span class="muted">· <time datetime="{{ t.at }}">{{ t.at|ts }}</time></span>{% endif %}</p>{% endfor %}
       {% if start.checks %}<span class="dot-list small" id="profile-checks">{% for c in start.checks %}<span>{{ c }}</span>{% endfor %}{% if start.chosen %}<span><a href="/settings/providers/{{ start.chosen.id }}">{{ _("проверить профиль") }}</a></span>{% endif %}</span>{% endif %}
       <form method="post" action="/examples/profile" class="inline-form">
         <label class="field"><span class="field-label">{{ _("Профиль для примеров") }}</span>
@@ -23,6 +24,7 @@
   </ol>
 </section>
 <p class="field-hint">{{ _("Папка примеров:") }} <code>{{ root }}</code>.{% if not stand %} {{ _("В Docker-установке корень клонов подключён только для чтения: исходники готовятся командой на компьютере (она показана на карточке), затем обновите страницу.") }}{% endif %}</p>
+<p class="field-hint">{{ _("«Отброшено» – находки анализаторов, которые не вошли в выгрузку примера, по причинам. Когда на одну строку кода указывают несколько правил или анализаторов, в выгрузке остаётся одна находка.") }}</p>
 <ul class="example-grid" role="list">
 {% for c in cards %}{% set e = c.entry %}{% set st = c.state.phase %}
 <li class="panel example-card" id="ex-{{ e.id }}">
@@ -34,6 +36,7 @@
     {% if e.source %}<dt>{{ _("Лицензия") }}</dt><dd>{{ e.source.license }}</dd>
     <dt>{{ _("Исходники") }}</dt><dd><a href="{{ e.source.repo_url }}/tree/{{ e.source.commit }}" rel="noopener noreferrer" target="_blank">{{ e.source.repo_url|replace("https://github.com/", "") }}</a> · {{ _("коммит") }} <code>{{ e.source.commit[:7] }}</code></dd>{% endif %}
     {% if e.export %}<dt>{{ _("Находки") }}</dt><dd>{{ _("SAST {sast} · SCA {sca} · лицензии {licenses}", sast=e.export.sast, sca=e.export.sca, licenses=e.export.compliance) }}</dd>{% endif %}
+    <dt>{{ _("Отброшено") }}</dt><dd class="example-dropped">{% for d in c.dropped %}<span>{{ d.label }}{% if d.total is none %}: {{ _("сведений нет") }}{% else %} {{ d.total }}{% if d.reasons %} ({% for r in d.reasons %}{{ r.text }}: {{ r.count }}{% if not loop.last %}, {% endif %}{% endfor %}){% endif %}{% endif %}</span>{% else %}{% if st == "builtin" %}{{ _("сведений нет: выгрузка поставляется с приложением") }}{% else %}{{ _("сведений нет") }}{% endif %}{% endfor %}</dd>
     {% if e.codebases|length > 1 %}<dt>{{ _("Кодовые базы") }}</dt><dd>{{ e.codebases|map(attribute="name")|join(", ") }}</dd>{% endif %}
   </dl>
   <p class="example-state" data-state="{{ st }}">

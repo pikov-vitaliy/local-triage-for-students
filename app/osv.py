@@ -41,8 +41,8 @@ OSV_ECOSYSTEMS: dict[str, str] = {
     "rubygems": "RubyGems", "gem": "RubyGems", "bundler": "RubyGems", "composer": "Packagist", "packagist": "Packagist",
     "hex": "Hex", "pub": "Pub", "cran": "CRAN", "conan": "ConanCenter",
 }
-PREVIEW = {"status": "pending", "note": "ответ OSV на пару координаты/версия этой строки приложение запросит при "
-                                       "получении, до обращения к модели, и положит сюда"}
+PREVIEW = {"status": "pending", "note": "здесь будет ответ OSV на пару координаты/версия этой строки или причина, по "
+                                       "которой его нет"}
 STATUSES = ("ok", "empty", "partial", "unsupported", "error")
 
 

@@ -11,6 +11,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeout  # noqa: E402  – причина: после importorskip, как строка ниже
 from playwright.sync_api import expect  # noqa: E402
 
 from e2e_support import DEMO_ANSWERS, clipboard, create_demo, run_triage  # noqa: E402
@@ -25,6 +26,24 @@ def active(page) -> str:
 
 def blur(page) -> None:
     page.evaluate("document.activeElement && document.activeElement.blur()")
+
+
+def expect_headers_under_strip(page) -> None:
+    """Полоска отборов у верхнего края, заголовки столбцов сразу под ней (допуск 2 px) – в установившемся положении: три замера
+    подряд. Смотрим у середины таблицы, а не у низа страницы: закреплённый заголовок держится, пока таблица на экране, а внизу
+    под полоской и заголовками остаётся 14 px таблицы. Подвал выше на 21 px (текст подвала длиннее, если сервер моделей
+    настроен в сети организации) – и заголовок по правилам sticky на 7 px выше полоски (бэклог 113 и 150)."""
+    try:
+        page.wait_for_function("""() => { const strip = document.querySelector('nav.presets').getBoundingClientRect();
+            const head = document.querySelector('.table-findings thead th').getBoundingClientRect();
+            const table = document.querySelector('.table-findings').getBoundingClientRect();
+            const place = {strip: strip.top, height: strip.height, head: head.top};
+            const ok = Math.abs(strip.top) < 1 && Math.abs(head.top - strip.height) < 2;
+            window.headerPlace = {...place, calm: ok ? ((window.headerPlace || {}).calm || 0) + 1 : 0};
+            if (!ok) window.scrollTo(0, window.scrollY + table.top + table.height / 2 - window.innerHeight / 2);
+            return window.headerPlace.calm >= 3; }""", polling=100)
+    except PlaywrightTimeout:
+        pytest.fail(f"заголовки не под полоской: {page.evaluate('window.headerPlace')}", pytrace=False)
 
 
 def open_first_sast(page, pid: int) -> None:
@@ -150,11 +169,10 @@ def test_findings_list_strip_headers_and_to_top(ui):
     expect(strip).to_have_class(re.compile(r"\bis-stuck\b"))
     expect(strip.locator(".strip-filters")).to_be_visible()
     expect(to_top).to_be_visible()
-    # полоска у верхнего края, заголовки столбцов сразу под ней
-    box = strip.bounding_box()
-    assert box and abs(box["y"]) < 1
-    head = page.locator(".table-findings thead th").first.bounding_box()
-    assert head and abs(head["y"] - box["height"]) < 2, (head, box)
+    # длинный подвал положения заголовков у середины таблицы не меняет
+    page.evaluate("() => { const more = document.createElement('div'); more.style.height = '21px';"
+                  " document.querySelector('.footer').append(more); }")
+    expect_headers_under_strip(page)
     # строка под курсором j не прячется под полоской и заголовками
     blur(page)
     for _ in range(6):
@@ -192,21 +210,10 @@ def test_headers_stick_only_when_table_fits(ui):
     page.wait_for_function("() => !document.querySelector('.table-findings').parentNode.classList.contains('head-sticky')")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     # 1024 px: помещается – заголовки закреплены под полоской. Сначала – класс закрепления (его ставит обработчик
-    # изменения размера), потом прокрутка к середине таблицы, а не к низу страницы (бэклог 113): закреплённый заголовок
-    # держится, пока таблица на экране, а у низа страницы под полоской и заголовками оставалось 11 px таблицы. В полном
-    # прогоне подвал выше на 20 px (предыдущая проверка настроила сервер моделей в сети организации – текст подвала
-    # длиннее), и заголовок по правилам sticky уходил вверх вместе с концом таблицы. Пока ждём, прокрутка повторяется
+    # изменения размера), потом прокрутка к середине таблицы
     page.set_viewport_size({"width": 1024, "height": 420})
     page.wait_for_function("() => document.querySelector('.table-findings').parentNode.classList.contains('head-sticky')")
-    middle = """() => { const t = document.querySelector('.table-findings').getBoundingClientRect();
-        window.scrollTo(0, window.scrollY + t.top + t.height / 2 - window.innerHeight / 2); }"""
-    page.evaluate(middle)
-    page.wait_for_function("""() => { const s = document.querySelector('nav.presets').getBoundingClientRect();
-        const h = document.querySelector('.table-findings thead th').getBoundingClientRect();
-        if (Math.abs(s.top) < 1 && Math.abs(h.top - s.height) < 2) return true;
-        const t = document.querySelector('.table-findings').getBoundingClientRect();
-        window.scrollTo(0, window.scrollY + t.top + t.height / 2 - window.innerHeight / 2);
-        return false; }""", polling=200)
+    expect_headers_under_strip(page)
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     # сужение до карточек – заголовки не закрепляются, расширение – снова закреплены
     page.set_viewport_size({"width": 700, "height": 420})

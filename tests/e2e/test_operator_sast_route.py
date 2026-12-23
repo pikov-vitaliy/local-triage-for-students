@@ -721,8 +721,9 @@ def test_code_stays_beside_the_model_reasoning(browser, app_server, size):
         # у конца разбора код уходит вверх вместе с ним и не выходит за низ правой колонки
         page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
         page.wait_for_timeout(150)
+        # причина: правая колонка теперь длиннее – под вердиктом стоит «Что проверить глазами» (ADR-0162), её низ – там
         assert page.evaluate("document.getElementById('step-3').getBoundingClientRect().bottom"
-                             " <= document.getElementById('step-2').getBoundingClientRect().bottom + 1")
+                             " <= document.querySelector('.step-aside').getBoundingClientRect().bottom + 1")
         page.evaluate("() => { const v = document.getElementById('step-2');"
                       " window.scrollTo(0, v.getBoundingClientRect().top + window.scrollY + v.offsetHeight * 0.4); }")
         page.wait_for_timeout(150)

@@ -90,6 +90,7 @@
   <div class="page-actions">
     <a class="btn btn-primary" id="component-research-link" href="/projects/{{ pid }}/components">{{ icon("package") }}{{ _("Исследовать компоненты") }}</a>
     {% if first_unreviewed %}<a class="btn" id="sca-continue" href="/projects/{{ pid }}/sca/findings/{{ first_unreviewed }}">{{ icon("play") }}{{ _("Продолжить разбор SCA") }}</a>{% endif %}
+    {% if views %}<a class="btn" id="sca-vex" href="/projects/{{ pid }}/sca/vex">{{ icon("download") }}VEX (CycloneDX)</a>{% endif %}
   </div>
 </div>
 
@@ -102,7 +103,7 @@
   {% if license_count %}
   {{ empty_state(_("В выгрузке нет находок SCA Security"), _("Разбирать здесь нечего. Находки о лицензиях ({n}) – в общем списке находок, для сведения.", n=license_count), "/projects/%d/findings?kind=SCA-license" % pid, _("Находки о лицензиях"), "package") }}
   {% else %}
-  {{ empty_state(_("В выгрузке нет находок SCA Security"), _("Разбирать здесь нечего: уязвимых библиотек анализатор не нашёл."), icon_name="package") }}
+  {{ empty_state(_("В выгрузке нет находок SCA Security"), _("Разбирать здесь нечего. Проверялись ли компоненты на уязвимости, из выгрузки не видно."), icon_name="package") }}
   {% endif %}
 </section>
 {% else %}

@@ -60,6 +60,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                          "gpt-oss:20b)")
     group.addoption("--browser-channel", action="store", default="",
                     help="браузер: chrome (по умолчанию) или msedge – только явно")
+    group.addoption("--part", action="store_true", default=False,
+                    help="часть параллельного запуска: есть ли выполненные проверки, сверяет scripts/run_tests.py по всем "
+                         "частям сразу")
     group.addoption("--headed", action="store_true", default=False, help="показывать окно браузера")
 
 
@@ -68,6 +71,8 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "real_model: проверка с настоящей моделью в Ollama (--real-model)")
     config.addinivalue_line("markers", "docker_db: копии и восстановление базы в Docker – на кластере учебного стенда "
                                        "не идут (pytest -m \"not docker_db\", ADR-0155)")
+    config.addinivalue_line("markers", "timing: предел по времени – scripts/run_tests.py выполняет такие проверки после "
+                                       "остальных, без параллельной нагрузки (бэклог 150)")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -81,6 +86,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(skip_e2e)
         elif "real_model" in item.keywords and not real_model:
             item.add_marker(skip_real)
+
+
+def pytest_runtest_call(item: pytest.Item) -> None:
+    """Отметка для scripts/run_tests.py в отчёте JUnit: дошло до самого теста. С --setup-only и --setup-plan pytest готовит только
+    фикстуры, но в отчёт пишет такой тест как прошедший."""
+    item.user_properties.append(("test_called", "yes"))
 
 
 def pytest_sessionstart(session) -> None:

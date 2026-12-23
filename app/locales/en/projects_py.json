@@ -84,7 +84,7 @@
  "не выбрана": "not selected",
  "Профиль «{name}» – модель в интернете, но внешние модели сейчас выключены (стенд запущен с --local-only): проекты из каталога получат профиль по умолчанию.": "Profile \"{name}\" is a model on the internet, but external models are currently disabled (the stand was started with --local-only): catalog projects will get the default profile.",
  "запись каталога не читается ({error})": "the catalog entry cannot be read ({error})",
- "Профиль «{name}» – модель в интернете: проекты десяти скачиваемых примеров получают отметку «код не секретный» при создании, и профиль назначается сразу; Demo Library – тоже с отметкой. {research}": "Profile \"{name}\" is a model on the internet: projects of the ten downloadable examples get the \"code is not secret\" mark on creation, and the profile is assigned right away; Demo Library gets the mark too. {research}",
+ "Профиль «{name}» – модель в интернете: проекты скачиваемых примеров получают отметку «код не секретный» при создании, и профиль назначается сразу; Demo Library – тоже с отметкой. {research}": "Profile \"{name}\" is a model on the internet: projects of the downloadable examples get the \"code is not secret\" mark on creation, and the profile is assigned right away; Demo Library gets the mark too. {research}",
  "Профиль для примеров: выберите включённый профиль.": "Profile for examples: choose an enabled profile.",
  "Исследование компонентов – через этот же профиль.": "Component research - through this same profile.",
  "Исследование компонентов – {mode}: в профиле не включено назначение «исследование».": "Component research - {mode}: the \"research\" purpose is not enabled in the profile.",

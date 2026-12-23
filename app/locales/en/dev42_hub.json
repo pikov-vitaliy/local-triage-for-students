@@ -1,0 +1,15 @@
+{
+ "В тексте дефекта версия обновления его компонента не распознана: проверьте строку «Обновление … до версии …». Версия в служебном блоке Hub оставлена как есть.": "The update version of the defect's component was not recognized in the defect text: check the \"Update … to version …\" line. The version in the Hub service block is left as is.",
+ "В тексте дефекта разные версии обновления его компонента: {seen}. Оставьте одну. Версия в служебном блоке Hub оставлена как есть.": "The defect text has different update versions for the defect's component: {seen}. Keep one. The version in the Hub service block is left as is.",
+ "Компонент дефекта в заготовке не записан: версия в служебном блоке Hub оставлена как есть. Нажмите «Отменить предпросмотр» и запросите заготовку заново.": "The defect component was not recorded with the template: the version in the Hub service block is left as is. Click \"Cancel preview\" and request the template again.",
+ "По решению – версия {target}, в тексте дефекта другая: {seen}. Проверьте текст.": "The decision gives version {target}, the defect text has a different one: {seen}. Check the text.",
+ "По решению исправленной версии нет: версия в служебном блоке Hub оставлена как есть, проверьте её в предпросмотре.": "According to the decision, there is no fixed version: the version in the Hub service block is left as is, check it in the preview.",
+ "[строка]": "[row]",
+ "заголовок": "title",
+ "текст команды": "team text",
+ "служебный блок Hub": "Hub service block",
+ "описание (начало служебного блока Hub не найдено)": "description (the start of the Hub service block was not found)",
+ "оформление описания, слова те же": "description formatting, the words are the same",
+ "Отличается только служебный блок Hub: заголовок и текст команды совпали.": "Only the Hub service block differs: the title and the team text match.",
+ "Отличается: {parts}.": "What differs: {parts}."
+}

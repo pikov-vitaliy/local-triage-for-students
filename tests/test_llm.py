@@ -355,6 +355,7 @@ def hung_dns(monkeypatch):
     resolver.release()
 
 
+@pytest.mark.timing
 def test_hung_resolver_has_its_own_deadline(hung_dns, monkeypatch):
     """Зависшая служба имён не держит запрос весь его срок (у ответа модели – 900 с): у разрешения имени свой
     срок, и сокет даже не создаётся."""
@@ -366,6 +367,7 @@ def test_hung_resolver_has_its_own_deadline(hung_dns, monkeypatch):
     assert attempts == [] and hung_dns.calls == 1
 
 
+@pytest.mark.timing
 def test_hung_resolutions_do_not_pile_up(hung_dns, monkeypatch):
     """Зависшие разрешения держат свои места; когда места кончились, запрос сразу получает ошибку, а не новый
     поток. Числовой адрес служба имён не разрешает вовсе."""
@@ -960,6 +962,7 @@ def test_total_timeout_while_body_trickles(fake):
         ask(fake, client=OllamaClient(fake.url, timeout=0.5))
 
 
+@pytest.mark.timing
 def test_total_timeout_while_headers_trickle(fake):
     """Заголовки по байту: каждое чтение укладывается в тайм-аут сокета, но общий срок всё равно соблюдается."""
     fake.answers.append(("slow_headers", 0.05, answer()))

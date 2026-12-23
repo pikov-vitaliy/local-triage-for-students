@@ -614,16 +614,18 @@ _INLINE_CODE = re.compile(r"`([^`\n]+)`")
 _FENCE_LINE = re.compile(r"^[ \t]*```[\w-]*[ \t]*(?:\n|$)", re.M)
 
 
-def _clean(text: str, limit: int, markdown: bool = True, keep_code: bool = False) -> str:
+def _clean(text: str, limit: int, markdown: bool = True, keep_code: bool = False, keep_fences: bool = False) -> str:
     """Текст модели для показа: тире «–», обычный дефис вместо неразрывного, без лишних пустых строк.
 
     markdown=True – ещё и без разметки Markdown (**жирный**, строки ограды и, если не keep_code, `код`). keep_code –
     обратные кавычки вокруг кода остаются: карточка показывает такие отрезки моноширинным шрифтом. Для поля fix
     разметку не трогаем совсем: там код, и «**kwargs» или шаблонные строки JavaScript должны остаться как есть.
+    keep_fences – строки ограды остаются (with_fences): не для показа.
     """
     text = text.translate(_DASHES).replace("\r\n", "\n")
     if markdown:
-        text = _FENCE_LINE.sub("", text)
+        if not keep_fences:
+            text = _FENCE_LINE.sub("", text)
         text = _BOLD.sub(r"\1", text)
         if not keep_code:
             text = _INLINE_CODE.sub(r"\1", text)
@@ -644,6 +646,44 @@ def _text_list(value: Any, limit: int = _ITEMS_MAX) -> list[str]:
         return []
     cleaned = [_clean(item, _ITEM_MAX, keep_code=True) for item in items]
     return [item for item in cleaned if _has_words(item)][:limit]
+
+
+def with_fences(value: Any, shown: str | list[str]) -> list[str]:
+    """Показанный текст поля (или его пункты) с оградами блоков кода, которые сняла чистка: по ним определение языка ответа
+    отличает код от рассказа. value – то же поле исходного ответа (Verdict.raw). Текст, которого исходный ответ не
+    даёт, остаётся как показан. Список, который модель вернула одной строкой, – один текст: блок кода занимает в нём
+    несколько пунктов."""
+    texts = shown if isinstance(shown, list) else [shown]
+    kind, limit = ("list[str]", _ITEM_MAX) if isinstance(shown, list) else ("str", _TEXT_MAX)
+    ok, items = coerce_value(value, kind) if value is not None else (False, [])
+    items = (items if isinstance(shown, list) else [items]) if ok else []
+    if isinstance(shown, list) and (whole := _lines_with_fences(items, shown)):
+        return [whole]
+    fenced = {_clean(item, limit, keep_code=True): _clean(item, limit, keep_code=True, keep_fences=True) for item in items}
+    return [fenced.get(text, text) for text in texts]
+
+
+# за тильдами – не тильда: иначе длинный ряд «~» читался бы многими способами
+_LONE_FENCE = re.compile(r"`{3,}[^`\s]*|~{3,}(?:[^`~\s][^`\s]*)?")
+_OWN_FENCE = re.compile(r"^[ \t]*(?:`{3}|~{3})", re.M)
+
+
+def _lines_with_fences(items: list[str], shown: list[str]) -> str:
+    """Ограда стоит отдельным пунктом, а код между оградами – одним пунктом или по строке в каждом: показанные пункты вместе
+    с оградами, одним текстом; "" – это не так, показаны другие пункты или у пункта из нескольких строк ограды свои."""
+    if (any("\n" in item and _OWN_FENCE.search(item) for item in items)
+            or not any(_LONE_FENCE.fullmatch(item.strip()) for item in items)):
+        return ""
+    lines, left = [], list(shown)
+    for item in items:
+        text = _clean(item, _ITEM_MAX, keep_code=True)
+        if _has_words(text):
+            if not left:
+                break  # дальше – лишние пункты: их карточка не показывает
+            if left.pop(0) != text:
+                return ""
+        lines.append(_clean(item, _ITEM_MAX, keep_code=True, keep_fences=True))
+    return "" if left else "\n".join(lines)
 
 
 # «термин – пояснение» (дефис, короткое или длинное тире) или «термин: пояснение»: строка словарика. Знаки тире

@@ -4,9 +4,9 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { tmp: made } = require('./tmp');
 
 const lib = (name) => require(path.join(__dirname, '..', '..', 'npm', 'lib', name));
 const version = lib('version');
@@ -15,10 +15,11 @@ const envs = lib('env');
 const pg = lib('pg');
 const stand = lib('stand');
 const cluster = lib('cluster');
+const fsx = lib('fsx');
+const binding = lib('binding');
+lib('lang').setLang('ru'); // тексты в этих тестах – русские, каким бы ни было окружение
 
-function tmp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'lt-npm-test-'));
-}
+const tmp = () => made('lt-npm-test-');
 
 // ---------------------------------------------------------------- версия
 
@@ -42,11 +43,13 @@ test('служебная папка: ASCII – как есть, кириллиц
   assert.deepEqual([short.how, short.home], ['short', alias]);
 });
 
-test('без короткого имени – запасной корень с хешем пути: у разных папок разные корни (Д20)', () => {
+test('без короткого имени – запасной корень с хешем пути: у разных папок разные корни (Д20)', (t) => {
   const drive = tmp();
   const env = { SystemDrive: drive };
   const one = paths.resolveHome({ override: path.join(drive, 'Первая'), platform: 'win32', env, short: () => '' });
   const two = paths.resolveHome({ override: path.join(drive, 'Вторая'), platform: 'win32', env, short: () => '' });
+  // на Linux обратная черта – часть имени: такая папка ложится рядом с временной, а не в неё
+  t.after(() => { for (const root of [one, two]) fs.rmSync(root.home, { recursive: true, force: true }); });
   assert.equal(one.how, 'fallback');
   assert.ok(one.home.startsWith(`${drive}\\local-triage-`));
   assert.notEqual(one.home, two.home);
@@ -359,6 +362,26 @@ test('имя копии свободно: совпадение до минуты
   assert.equal(cluster.uniqueBackupName(pgDir, 'n1'), 'n1-3');
 });
 
+test('имя копии занято любым её файлом, в том числе в другом регистре; прежние файлы целы, сервер не остановлен зря', async () => {
+  for (const [files, name] of [[{ 'n1.json': '{}' }, 'n1-2'], [{ 'n1.pg.pw': 'p' }, 'n1-2'], [{ 'n1.files.json': '{}' }, 'n1-2'], [{ 'N1.JSON': '{}' }, 'n1-2'], [{ 'N1/a': '' }, 'n1-2'],
+    [{ 'n1.pg.pw': 'p', 'n1-2.json': '{}', 'N1-3.PG.PW': 'p' }, 'n1-4'], [{ 'n1.txt': '', 'n10.json': '{}' }, 'n1']]) {
+    const pgDir = tmp();
+    layout(pgDir, Object.fromEntries(Object.entries(files).map(([file, text]) => [`backups/${file}`, text])));
+    assert.equal(cluster.uniqueBackupName(pgDir, 'n1'), name, JSON.stringify(files));
+  }
+  // обновление с занятым именем: копия ложится рядом, файлы прерванной прежней – побайтно прежние
+  const pgDir = tmp();
+  layout(pgDir, { 'data/PG_VERSION': '17' });
+  const real = Date.prototype.toISOString;
+  Date.prototype.toISOString = () => '2026-12-22T10:11:12.000Z';
+  const kept = { 'backups/20261222-1011-schema35-vv1.json': 'прежние сведения', 'backups/20261222-1011-schema35-vv1.pg.pw': 'прежний пароль' };
+  layout(pgDir, kept);
+  try {
+    assert.equal(await cluster.updateSchema(pgDir, { port: 1, schema: 35, expected: 36, fromVersion: 'v1', toVersion: 'v2' }, fakeOps(pgDir)), '20261222-1011-schema35-vv1-2');
+  } finally { Date.prototype.toISOString = real; }
+  for (const [file, text] of Object.entries(kept)) assert.equal(fs.readFileSync(path.join(pgDir, file), 'utf8'), text);
+});
+
 test('пароль: файл повреждён при отсутствующем кластере – создаётся заново, при кластере – ошибка', () => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, 'pg.pw'), '');
@@ -370,7 +393,6 @@ test('пароль: файл повреждён при отсутствующе�
 });
 
 test('fsx: повтор только на «занято», на исчерпании – понятное сообщение, прочие ошибки сразу', () => {
-  const fsx = lib('fsx');
   let calls = 0;
   const busy = () => { calls += 1; if (calls < 3) { const e = new Error('busy'); e.code = 'EPERM'; throw e; } return 'ok'; };
   assert.equal(fsx.retrying('проба', busy, 5000), 'ok');
@@ -383,7 +405,6 @@ test('fsx: повтор только на «занято», на исчерпа�
 });
 
 test('fsx: остатки прерванных запусков удаляются с любым номером процесса, чужие имена не трогаются', () => {
-  const fsx = lib('fsx');
   const dir = tmp();
   for (const name of ['app-root', 'app-root.tmp-111', 'app-root.old-222', 'app-root.tmp-333', 'app-rootx.tmp-1']) {
     fs.mkdirSync(path.join(dir, name));
@@ -425,7 +446,6 @@ test('pg: копия бинарников без одного файла пак�
 });
 
 test('fsx: в папке кода удаляются только свои временные каталоги – с меткой стенда и номером процесса', () => {
-  const fsx = lib('fsx');
   const dir = tmp();
   for (const name of ['local-triage-demo.tmp-notes', 'local-triage-demo.tmp-123', 'local-triage-demo.tmp-456']) {
     fs.mkdirSync(path.join(dir, name));
@@ -467,7 +487,6 @@ test('cluster: каталог другой мажорной версии – о�
 });
 
 test('binding: привязка из pg/next и копии переключения, раскрытый путь – отдельно', () => {
-  const binding = lib('binding');
   const home = tmp();
   const codeA = path.join(home, 'codeA');
   fs.mkdirSync(codeA);
@@ -508,7 +527,6 @@ test('http: обрыв тела и молчание после соединен�
 });
 
 test('fsx: секрет – права до записи; отказ прав не оставляет ни копии, ни цели', () => {
-  const fsx = lib('fsx');
   const dir = tmp();
   const file = path.join(dir, 'pg.pw');
   const seen = [];
@@ -549,7 +567,6 @@ test('cluster: будущий рабочий каталог без PG_VERSION �
 });
 
 test('fsx: короткая запись дописывается до конца', () => {
-  const fsx = lib('fsx');
   const dir = tmp();
   const file = path.join(dir, 'pg.pw');
   const real = fs.writeSync;
@@ -626,4 +643,168 @@ test('pg: время копии в пределах округления фай�
   assert.equal(pg.installBinaries(source, binDir, 'win32'), false);
   fs.utimesSync(path.join(binDir, 'bin', 'initdb.exe'), new Date(t + 60000), new Date(t + 60000)); // время ушло, байты те же
   assert.equal(pg.installBinaries(source, binDir, 'win32'), false);
+});
+
+// ---------------------------------------------------------------- «не прочитано» – не «нет»
+
+/** Одно чтение внутри dir, at-е по порядку, отвечает EIO (existsSync – «нет»); ответ – что отказало: [вызов, путь]. */
+async function withFault(dir, at, fn) {
+  const calls = ['statSync', 'readFileSync', 'readdirSync', 'existsSync'];
+  const real = Object.fromEntries(calls.map((call) => [call, fs[call]]));
+  let count = 0;
+  let hit = null;
+  for (const call of calls) {
+    fs[call] = (target, ...rest) => {
+      if (typeof target === 'string' && target.startsWith(dir)) {
+        count += 1;
+        if (count === at) {
+          hit = [call, target];
+          if (call === 'existsSync') return false;
+          throw Object.assign(new Error(`EIO: ${target}`), { code: 'EIO' });
+        }
+      }
+      return real[call](target, ...rest);
+    };
+  }
+  let error = null;
+  try { await fn(); } catch (e) { error = e; } finally { Object.assign(fs, real); }
+  return { hit, error };
+}
+
+function tree(dir) {
+  return Object.fromEntries(fs.readdirSync(dir, { recursive: true }).sort().map((name) => {
+    const file = path.join(dir, name);
+    return [name.split(path.sep).join('/'), fs.statSync(file).isDirectory() ? 'dir' : fs.readFileSync(file, 'utf8')];
+  }));
+}
+
+test('чтение: нет файла, повреждён и не прочитан – три разных ответа', async () => {
+  const dir = tmp();
+  layout(dir, { 'good.json': '{"a":1}', 'bad.json': '{', 'null.json': 'null', 'text.json': '"x"' });
+  const at = (name) => path.join(dir, name);
+  for (const name of ['none.json', path.join('good.json', 'inner')]) { // ENOENT и ENOTDIR (на Windows – тоже ENOENT)
+    assert.deepEqual([fsx.look(at(name)).state, fsx.readJsonFile(at(name)).state, fsx.contentOf(at(name)), fsx.present(at(name)), stand.readJson(at(name))], ['missing', 'missing', null, false, null]);
+  }
+  assert.deepEqual(fsx.namesIn(at('none')), []);
+  // причина: требование изменилось – файл на месте папки не «пусто»: перечислить нечего, но и сказать «копий нет» нельзя
+  const block = (name) => { try { return fsx.namesIn(at(name)); } catch (e) { return [e instanceof paths.StandError, e.code, e.file, e.message]; } };
+  assert.deepEqual(block('good.json'), [true, 'ENOTDIR', at('good.json'), `${at('good.json')} – файл, а здесь должна быть папка. Переименуйте этот файл или перенесите его в другое место и запустите стенд снова.`]);
+  const deep = path.join('good.json', 'a', 'b'); // Windows о пути внутри файла отвечает ENOENT, остальные – ENOTDIR
+  assert.deepEqual(block(deep), process.platform === 'win32' ? [] : [true, 'ENOTDIR', at(deep), `${at('good.json')} – файл, а здесь должна быть папка для ${at(deep)}. Переименуйте этот файл или перенесите его в другое место и запустите стенд снова.`]);
+  assert.match(fsx.unread(at('x'), 'EISDIR').message, /\(EISDIR\): .*Это папка, а нужен обычный файл: переименуйте её/);
+  assert.deepEqual(['good', 'bad', 'null', 'text'].map((name) => [fsx.readJsonFile(at(`${name}.json`)).state, stand.readJson(at(`${name}.json`))]), [['ok', { a: 1 }], ['damaged', null], ['damaged', null], ['damaged', null]]);
+  assert.equal(fsx.contentOf(at('bad.json')), '{');
+  assert.deepEqual(fsx.contentOf(at('bad.json'), null), Buffer.from('{'));
+  assert.deepEqual(fsx.namesIn(dir).sort(), ['bad.json', 'good.json', 'null.json', 'text.json']);
+  for (const [fn, file] of [[() => fsx.present(at('good.json')), 'good.json'], [() => fsx.contentOf(at('good.json')), 'good.json'], [() => stand.readJson(at('good.json')), 'good.json'], [() => fsx.namesIn(dir), '']]) {
+    let n = 1;
+    for (; ; n += 1) {
+      const { hit, error } = await withFault(dir, n, fn);
+      if (!hit) break;
+      assert.ok(error instanceof paths.StandError && error.code === 'EIO' && error.file === path.join(dir, file), String(error));
+      assert.match(error.message, /^Не читается .* \(EIO\): что там записано, не установлено, поэтому стенд остановлен\. Это сбой чтения с диска/);
+    }
+    assert.ok(n > 1);
+  }
+  const real = fs.statSync;
+  fs.statSync = (target, ...rest) => { if (target === at('good.json')) throw Object.assign(new Error('x'), { code: 'ENOTDIR' }); return real(target, ...rest); };
+  try { assert.equal(fsx.present(at('good.json')), false); } finally { fs.statSync = real; }
+});
+
+test('восстановление и обновление схемы: сбой одного чтения ничего не решает за базу – повтор приходит к тому же итогу', async () => {
+  // [что лежит, что должно остаться]: ожидаемое записано здесь, а не взято у самой recover
+  const KEPT = { backups: 'dir', data: 'dir', 'data/PG_VERSION': 'old' };
+  const moved = (name) => ({ backups: 'dir', [`backups/${name}`]: 'dir', [`backups/${name}/PG_VERSION`]: 'old', data: 'dir', 'data/PG_VERSION': 'new' });
+  const states = [
+    [{ 'data/PG_VERSION': 'old', 'next/PG_VERSION': 'new', 'switch.json': { backup: 'b1' }, 'next.json': { phase: 'ready' } }, moved('b1')],
+    [{ 'backups/b1/PG_VERSION': 'old', 'next/PG_VERSION': 'new', 'switch.json': { backup: 'b1' } }, moved('b1')],
+    [{ 'data/PG_VERSION': 'old', 'next/PG_VERSION': 'copy', 'next.json': { port: 5, phase: 'preparing', backup: 'b' } }, { data: 'dir', 'data/PG_VERSION': 'old' }],
+    [{ 'backups/b/PG_VERSION': 'old', 'next/PG_VERSION': 'half', 'next.json': { phase: 'preparing', backup: 'b' } }, KEPT],
+    [{ 'backups/b/PG_VERSION': 'old', 'next/PG_VERSION': 'new', 'next.json': { phase: 'ready', backup: 'b' } }, moved('b')],
+  ];
+  let checked = 0;
+  for (const [state, expected] of states) {
+    const start = () => { const pgDir = tmp(); layout(pgDir, state); return pgDir; };
+    const recover = (pgDir) => cluster.recover(pgDir, { ensureStopped: async () => true });
+    const usual = start();
+    await recover(usual);
+    assert.deepEqual(tree(usual), expected, JSON.stringify(state));
+    for (let at = 1; ; at += 1) {
+      const pgDir = start();
+      const { hit, error } = await withFault(pgDir, at, () => recover(pgDir));
+      if (!hit) break;
+      checked += 1;
+      const where = `${JSON.stringify(state)}: ${hit.join(' ')}`;
+      if (error) assert.match(String(error), /EIO/, where);
+      assert.ok(Object.entries(tree(pgDir)).some(([name, text]) => /PG_VERSION$/.test(name) && text === 'old'), `${where}: оригинал на месте`);
+      if (error) await recover(pgDir);
+      assert.deepEqual(tree(pgDir), expected, where);
+    }
+  }
+  assert.ok(checked > 30, String(checked));
+});
+
+test('восстановление сверяет каждый каталог, который есть, и ни одного, которого нет', async () => {
+  const pgDir = tmp();
+  layout(pgDir, { 'backups/b1/PG_VERSION': 'old', 'next/PG_VERSION': 'new', 'switch.json': { backup: 'b1' } });
+  const seen = [];
+  await cluster.recover(pgDir, { ensureStopped: async () => true, verify: (dir, whole) => seen.push([path.relative(pgDir, dir).split(path.sep).join('/'), whole]) });
+  assert.deepEqual(seen, [['next', true], ['backups/b1', false]]);
+});
+
+test('обновление схемы: файл на месте pg/backups – отказ до остановки сервера и до копирования', async () => {
+  const pgDir = tmp();
+  layout(pgDir, { 'data/PG_VERSION': '17', backups: 'x' });
+  const before = tree(pgDir);
+  const ops = fakeOps(pgDir);
+  await assert.rejects(cluster.updateSchema(pgDir, { port: 1, schema: 35, expected: 36, fromVersion: 'v1', toVersion: 'v2' }, ops),
+    (error) => error instanceof paths.StandError && error.message.startsWith(`${path.join(pgDir, 'backups')} – файл, а здесь должна быть папка. `));
+  assert.deepEqual(ops.calls.filter((c) => c[0] === 'stop'), []);
+  assert.deepEqual(tree(pgDir), before);
+});
+
+test('копия базы: не прочитан postmaster.pid, файл пароля или имя копии – отказ, а не «их нет»', async () => {
+  const pgDir = tmp();
+  layout(pgDir, { 'data/PG_VERSION': '17', 'secret/pg.pw': 'p'.repeat(20) });
+  const before = tree(pgDir);
+  const passwordFile = path.join(pgDir, 'secret', 'pg.pw');
+  const update = () => cluster.updateSchema(pgDir, { port: 1, schema: 35, expected: 36, fromVersion: 'v1', toVersion: 'v2', passwordFile }, fakeOps(pgDir));
+  const names = [];
+  let listed = 0;
+  for (let at = 1; ; at += 1) {
+    const { hit, error } = await withFault(pgDir, at, update);
+    if (!hit) { assert.equal(error, null); break; }
+    names.push(path.basename(hit[1]));
+    // причина: требование изменилось – первое перечисление ищет свободное имя копии, и его отказ останавливает обновление;
+    // второе – уборка остатков прошлой записи пароля: список папки не прочитан – убирать нечего, копии это не касается
+    if (hit[0] === 'readdirSync' && path.basename(hit[1]) === 'backups' && (listed += 1) > 1) assert.equal(error, null);
+    else assert.match(String(error), /EIO/, hit.join(' '));
+    fs.rmSync(path.join(pgDir, 'data', 'local-triage.version'), { force: true }); // метку ставит удавшееся обновление
+    assert.deepEqual(within(tree(pgDir), 'data'), within(before, 'data'), hit.join(' '));
+    assert.equal(fs.readFileSync(passwordFile, 'utf8'), 'p'.repeat(20));
+    for (const name of fs.readdirSync(pgDir)) if (!['data', 'secret'].includes(name)) fs.rmSync(path.join(pgDir, name), { recursive: true });
+  }
+  assert.equal(listed, 2);
+  // причина: свободное имя теперь ищется по списку папки, по одному имена копий не спрашиваются
+  for (const one of [/^postmaster\.pid$/, /^pg\.pw$/, /^backups$/]) assert.ok(names.some((name) => one.test(name)), `${one}: ${names}`);
+  const backup = fs.readdirSync(path.join(pgDir, 'backups')).find((name) => name.endsWith('.pg.pw'));
+  assert.equal(fs.readFileSync(path.join(pgDir, 'backups', backup), 'utf8'), 'p'.repeat(20));
+
+  function within(all, dir) { return Object.entries(all).filter(([name]) => name.startsWith(`${dir}/`)); }
+});
+
+test('привязка папки кода: любой файл не прочитан – отказ, другая папка вместо неё не берётся', async () => {
+  const home = tmp();
+  layout(home, { 'pg/next/local-triage.code-dir': 'C:\\code\nD:\\real\n', 'pg/data/PG_VERSION': '17', 'stand.json': { code_dir: 'C:\\other' } });
+  let at = 1;
+  for (; ; at += 1) {
+    const { hit, error } = await withFault(home, at, async () => assert.deepEqual(binding.current(home), { path: 'C:\\code', real: 'D:\\real' }));
+    if (!hit) { assert.equal(error, null); break; }
+    assert.ok(error instanceof paths.StandError && error.code === 'EIO' && error.file === hit[1], `${hit.join(' ')}: ${error}`);
+  }
+  assert.ok(at > 4);
+  fs.rmSync(path.join(home, 'pg'), { recursive: true });
+  assert.deepEqual(binding.current(home), { path: 'C:\\other', real: '' });
+  layout(home, { 'pg/data/local-triage.code-dir': 'C:\\one' });
+  assert.deepEqual(binding.current(home), { path: 'C:\\one', real: '' });
 });

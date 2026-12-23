@@ -270,6 +270,12 @@ def run_triage(page, project_id: int, model: str = "", timeout_ms: int = 60000, 
     return run_id
 
 
+def tasks_answer(open_run: dict) -> dict:
+    """Ответ /api/tasks/active страницы прогона: состояние открытого прогона (/runs/N/status), других задач нет."""
+    sources = {name: {"ok": True, "title": "", "error": "", "items": []} for name in ("runs", "research", "feeds", "examples")}
+    return {"sources": sources, "count": 0, "failed": [], "open_run": open_run, "last_run": None, "last_research": None}
+
+
 def wait_run_done(page, timeout_ms: int = 60000) -> None:
     """Ожидание конца прогона на его странице (состояние приходит потоком событий). Ожидание – через expect:
     page.wait_for_function со строкой выполняет её через eval, а политика CSP приложения это запрещает."""

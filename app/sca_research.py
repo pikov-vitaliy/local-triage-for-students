@@ -162,7 +162,15 @@ def secrets_hex(size: int = 6) -> str:
 
 def composition(rows: Sequence[Mapping[str, Any]]) -> bytes:
     """Канонические байты состава: по ним отпечаток задания и проверка «состав не изменился»."""
-    return canonical([row_text(item) for item in sorted(rows, key=lambda item: item["input_ref"])])
+    return canonical([comparable(item) for item in sorted(rows, key=lambda item: item["input_ref"])])
+
+
+def comparable(item: Mapping[str, Any]) -> dict:
+    """Строка состава для сравнения. Версии исправления Hub записаны в порядке находок, а он меняется и при том же
+    составе: сравниваются без порядка. В базе и в комплекте они остаются как были. Граница: перечень длиннее 200 знаков
+    обрезан раньше (sca.package_report), и его начало от порядка находок зависит."""
+    row = row_text(item)
+    return {**row, "hub_fix_candidate": ", ".join(sorted(row["hub_fix_candidate"].split(", ")))}
 
 
 def task_rows(components: Iterable[dict], prefixes: Iterable[str] = (),

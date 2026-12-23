@@ -639,7 +639,7 @@ def test_sca_card_without_answer_and_agree_rules(web):
     fields = form_fields(card)
     url = f"/projects/{pid}/sca/findings/{fid}/review"
     r = web.client.post(url, headers=AS_JSON, data={**fields, "decision": "agree", "action": "copy"})
-    assert r.status_code == 400 and "есть ответ агента" in r.json()["detail"]
+    assert r.status_code == 400 and "есть вывод агента, применимый к этой находке" in r.json()["detail"]
     r = web.client.post(url, headers=ORIGIN, follow_redirects=False, data={
         **fields, "decision": "disagree", "final_verdict": "false_positive", "comment": "Не используется.",
         "reviewed": "1", "action": "save"})

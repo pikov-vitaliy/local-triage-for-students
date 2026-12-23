@@ -700,11 +700,13 @@ def _tool_request(client: Any, outcome: RowOutcome, purpose: str, call: Callable
                     raise UnknownOutcome(str(e), status=getattr(e, "status", None)) from e
                 # ответ сервера получен (статус известен) – исход известен, один повтор допустим; неизвестный исход
                 # отсеян выше
-                if isinstance(e, ResolveError):
-                    # имя сервера не разрешилось – запрос инструмента не ушёл (ADR-0113): попытка без отправки – не вызов
-                    # инструмента при любом исходе (ревью круга 51, В1); один повтор после паузы, остановка во время
-                    # паузы – ResearchStopped до нового запроса: строка в очередь, не «сохранена» (В3)
+                if e.not_sent:
+                    # отказ до передачи байтов (служба имён, внутренний адрес, нет соединения, профиль правят или
+                    # выключили): попытка без отправки – не вызов инструмента при любом исходе (ADR-0113, п. 4)
                     outcome.usage[usage_key] -= 1
+                if isinstance(e, ResolveError):
+                    # имя сервера не разрешилось: один повтор после паузы, остановка во время паузы – ResearchStopped до
+                    # нового запроса: строка в очередь, не «сохранена» (ревью круга 51, В3)
                     if attempts == 1 and _pause(outcome.stop, RESOLVE_TOOL_WAIT_S, outcome.deadline):
                         if outcome.stop():
                             raise ResearchStopped() from None

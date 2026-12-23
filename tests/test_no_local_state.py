@@ -36,6 +36,11 @@ def test_data_dir_is_used_only_for_journal_telemetry_and_local_state_import():
     """Новое хранение состояния в папке данных не заводится (ADR-0133)."""
     allowed = {"app/config.py", "app/main.py", "app/routes/common.py", "app/triage.py", "app/settings_store.py", "app/storage/local_state.py", "app/storage/tools.py", "app/telemetry.py", "app/lockfile.py"}
     used = {p.relative_to(ROOT).as_posix() for p in app_files() if "data_dir" in p.read_text(encoding="utf-8")}
+    # справка «Документация и сведения о стенде» только показывает путь к папке: этими двумя строками, без чтения и записи
+    shown = (ROOT / "app/routes/examples.py").read_text(encoding="utf-8")
+    assert [line.strip() for line in shown.splitlines() if "data_dir" in line] == [
+        "home = settings.data_dir.parent", '"logs": shown_path(home / "logs") if npm else "", "data": str(settings.data_dir),']
+    allowed.add("app/routes/examples.py")
     assert used <= allowed, used - allowed
     main = (ROOT / "app/main.py").read_text(encoding="utf-8")
     joined = re.findall(r"settings\.data_dir\s*/\s*['\"]([^'\"]+)['\"]", main)

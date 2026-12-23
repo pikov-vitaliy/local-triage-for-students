@@ -369,6 +369,8 @@ html:not(.js) .js-only { display: none !important; }
 
 /* Перечень через точку: «a · b · c» – разделитель рисуется между элементами */
 .dot-list > * + *::before { content: " · "; color: var(--muted); }
+/* в карточке первая часть бывает скрыта (находка ещё в очереди) – тогда точки нет */
+.pending-time > :not([hidden]) + *::before { content: " · "; color: var(--muted); }
 
 .stack { display: flex; flex-direction: column; gap: var(--s-3); }
 .stack-lg { display: flex; flex-direction: column; gap: var(--s-5); }
@@ -468,6 +470,8 @@ kbd {
 .topbar-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 2px; margin-left: auto; }
 /* шапка – одна строка: на средних экранах меню теряет значки, подписи остаются; крошки сокращаются многоточием */
 @media (max-width: 1360px) { .topnav-link .icon { display: none; } .topnav-link { padding-left: 8px; padding-right: 8px; } }
+/* страницы обычной ширины: шапка 1152 px на любом экране – со значками меню крошкам не остаётся места («Задачи» – девятый пункт) */
+@media (min-width: 1361px) { .topbar-inner:not(.wrap-wide) .topnav-link .icon { display: none; } .topbar-inner .topnav-link { padding-left: 8px; padding-right: 8px; } }
 @media (max-width: 1120px) { .crumbs { display: none; } }
 /* 761–1000 px: меню целиком не помещается в строку – надпись логотипа прячется, пункты переносятся, страница не уезжает
    вбок (проверка стенда 22.11: при 768 px «Журнал» и переключатель темы были за краем) */
@@ -490,6 +494,9 @@ kbd {
 }
 .topnav-link:hover { background: var(--surface-3); color: var(--text); }
 .topnav-link[aria-current="page"] { color: var(--accent-soft-ink); background: var(--accent-soft); }
+/* сколько задач идёт; «?» – часть прочитать не удалось */
+.nav-count { padding: 0 7px; border-radius: var(--r-pill); background: var(--accent); color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 650; line-height: 1.6; font-variant-numeric: tabular-nums; }
+.nav-count.is-unknown { background: var(--warn-bg); color: var(--warn-ink); }
 
 .theme-toggle,
 .icon-btn {
@@ -718,6 +725,9 @@ a.card:hover,
 .callout-warn { background: var(--warn-bg); color: var(--warn-ink); border-color: var(--warn-border); border-left: 4px solid var(--warn-solid); }
 .callout-err { background: var(--err-bg); color: var(--err-ink); border-color: var(--err-border); border-left: 4px solid var(--err-solid); }
 .callout-info a, .callout-ok a, .callout-warn a, .callout-err a { color: inherit; }
+/* устаревшее задание «Компонентов»: кнопка справа от текста, на узком экране – под ним */
+.task-outdated { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-3) var(--s-5); }
+.task-outdated > p { flex: 1 1 24rem; min-width: 0; margin: 0; }
 .dismissible { position: relative; padding-right: 44px; }
 .dismissible > [data-dismiss] { position: absolute; top: 6px; right: 6px; }
 
@@ -918,6 +928,9 @@ input[type="radio"] { flex: 0 0 auto; width: 18px; height: 18px; margin: 0; acce
 .segmented label:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
 .segmented label:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
 .segmented label:has(input:disabled):hover { background: transparent; color: var(--text-2); }
+
+/* решение не выбрано, а форму пытались сохранить (карточка SCA): причина – в строке состояния той же панели */
+.segmented.is-missing { border-color: var(--err-ink); box-shadow: 0 0 0 1px var(--err-ink); }
 
 /* Загрузка файла: поле выбора лежит поверх всей области, перетаскивание работает и без скрипта */
 .dropzone {
@@ -1601,6 +1614,10 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: var(--r-
   font-size: var(--fs-xs);
   font-weight: 700;
 }
+/* «Компоненты»: порядок работы под заголовком – три шага в ряд, на узком экране – столбиком */
+.component-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-2) var(--s-5); margin: var(--s-4) 0; }
+.component-steps > li { padding-bottom: 0; }
+@media (max-width: 760px) { .component-steps { grid-template-columns: 1fr; } }
 .flow > li:not(:last-child)::after {
   content: "";
   position: absolute;
@@ -1830,10 +1847,16 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: var(--r-
 .action-bar .check { margin: 0; font-weight: 600; }
 .bar-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-left: auto; }
 .bar-status { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); min-height: 0; margin: 0; }
-.bar-status:not(:has(:not(:empty):not([hidden]))) { display: none; }
+/* .bar-live – сообщения о форме; в обычном окне они стоят в общей строке с «Внесено в Hub» */
+.bar-live { display: contents; }
+.bar-status:not(:has(:not(:empty):not([hidden]):not(.bar-live))) { display: none; }
 .unreviewed-note { color: var(--warn-ink); font-weight: 600; }
 .unreviewed-warn { padding: 2px var(--s-2); border: 1px solid var(--warn-border); border-radius: var(--r-detail-5); background: var(--warn-bg); color: var(--warn-ink); font-size: var(--fs-sm); font-weight: 600; }
 .reviewed-hint { font-weight: 400; }
+/* дефект SCA: что мешает одной фразой и действие в той же строке; действующая отметка – строкой, без флажка */
+.sca-next { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
+.mark-done { margin: 0; color: var(--ok-ink); }
+.mark-done::before { content: "✓ " / ""; font-weight: 700; }
 
 /* ---------------------------------------------------------------- обзор папок */
 
@@ -2083,8 +2106,9 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: var(--r-
   .run-progress { grid-template-columns: minmax(0, 1fr); }
   .tile-value { font-size: 22px; }
   .action-bar { gap: var(--s-2) 10px; padding: var(--s-2) 10px; }
-  .action-bar .segmented { flex: 1 1 100%; flex-wrap: nowrap; }
-  .action-bar .segmented label { flex: 1 1 0; min-width: 0; justify-content: center; padding: 6px var(--s-1); white-space: normal; text-align: center; }
+  /* варианты – в один ряд; не помещаются (360 px, русский язык) – переносятся, а не выходят за край панели */
+  .action-bar .segmented { flex: 1 1 100%; }
+  .action-bar .segmented label { flex: 1 1 0; min-width: min-content; justify-content: center; padding: 6px var(--s-1); white-space: normal; text-align: center; }
   .bar-actions { flex: 1 1 100%; margin-left: 0; }
   .bar-actions .btn { flex: 1 1 auto; }
   .wide-only { display: none; }
@@ -2338,10 +2362,18 @@ progress::-moz-progress-bar { background: var(--info-solid); }
 html:has(.action-bar) { scroll-padding-bottom: calc(var(--bar-h, 96px) + 8px); }
 /* узкий или низкий экран: панель не выше половины экрана, лишнее в ней прокручивается; кнопки – по две в ряд */
 @media (max-width: 760px), (max-height: 640px) {
-  .action-bar { max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; }
+  /* scroll-padding-top – под закреплённые сообщения по их настоящей высоте (--live-h ставит скрипт) и рамку фокуса:
+     элемент с фокусом при Shift+Tab не уходит под них */
+  .action-bar { max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: calc(var(--live-h, 72px) + 4px); }
+  /* сам переключатель – точка в середине подписи: запас на половину подписи в три строки */
+  .action-bar .segmented input { scroll-margin-block: 44px; }
   .action-bar .bar-hint { font-size: 12px; line-height: 1.35; }
-  /* строка состояния – вверху панели и закреплена в ней: «Есть несохранённые изменения» не уезжает при прокрутке */
-  .action-bar .bar-status { order: -1; position: sticky; top: -6px; z-index: 1; padding-block: 4px; background: var(--surface); }
+  /* строка состояния – вверху панели; закреплены в ней только сообщения: «Есть несохранённые изменения» не уезжает при
+     прокрутке, а отметка «Внесено в Hub» с вопросом о её снятии не закрывает низкую панель целиком */
+  .action-bar .bar-status { display: contents; }
+  .action-bar .bar-status > * { order: -1; flex: 1 0 100%; }
+  .action-bar .bar-live { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); position: sticky; top: -6px; z-index: 1; padding-block: 4px; background: var(--surface); }
+  .action-bar .bar-live:not(:has(:not(:empty):not([hidden]))) { display: none; }
 }
 @media (max-width: 760px) {
   .bar-actions .btn { flex: 1 1 calc(50% - var(--s-2)); white-space: normal; }
@@ -2437,8 +2469,17 @@ body[data-page="capec"] details.panel[open] > summary { margin-bottom:12px; }
 .active-run-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:10px 16px; margin-bottom:16px; border:1px solid var(--accent-border); border-radius:var(--r-sm); background:var(--accent-soft); }
 .active-run-bar[hidden] { display:none; }
 .active-run-bar a { overflow-wrap:anywhere; min-width:0; }
+.active-run-bar button { margin-left:auto; }
 /* получение исследования закончилось – полоса остаётся с итогом, но спокойнее идущего */
 .active-research-bar.is-done { background:var(--surface-2); border-color:var(--border); }
+/* Страница «Задачи»: название и состояние в строке, ход и сведения – ниже */
+.task-list { display:grid; gap:var(--s-4); margin:0; padding:0; list-style:none; }
+.task-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--s-1) var(--s-3); align-items:center; }
+.task-row + .task-row { padding-top:var(--s-4); border-top:1px solid var(--border); }
+.task-row > progress, .task-row > p { grid-column:1 / -1; margin:0; }
+.task-name { font-weight:600; overflow-wrap:anywhere; }
+.task-facts { color:var(--text-2); font-size:var(--fs-sm); overflow-wrap:anywhere; }
+.task-facts.text-warn { color:var(--warn-ink); }
 .resource-charts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-top:16px; }
 .resource-charts figure { margin:0; min-width:0; border:1px solid var(--border); border-radius:var(--r-sm); padding:12px; }
 .resource-charts svg { display:block; width:100%; height:85px; color:var(--accent); }
@@ -2547,14 +2588,16 @@ body[data-page="finding"] .finding-where { flex: 1 0 100%; margin: 0; }
 .step-opt { padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: var(--r-pill); color: var(--muted); font-size: var(--fs-xs); font-weight: 400; }
 .step-wait { margin: 0; color: var(--muted); }
 
-/* шаги 1–3 в одной сетке: сверка и под ней код – слева, вердикт с разбором – справа; код закреплён, пока читается
-   разбор (код рядом с «Путём данных», без прокрутки вверх-вниз) */
-.route-pair { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: auto 1fr;
-  grid-template-areas: "trace verdict" "code verdict"; gap: var(--s-3); align-items: start; margin: var(--s-3) 0; }
+/* шаги 1–3 в одной сетке: сверка и под ней код – слева, вердикт с разбором и под ним «Что проверить глазами» –
+   справа; код закреплён, пока читается разбор (код рядом с «Путём данных», без прокрутки вверх-вниз) */
+.route-pair { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: auto auto 1fr;
+  grid-template-areas: "trace verdict" "code verdict" "code aside"; gap: var(--s-3); align-items: start; margin: var(--s-3) 0; }
 .route-pair > .panel { margin: 0; }
 .route-pair > .trace-panel { grid-area: trace; }
 .route-pair > .verdict-panel { grid-area: verdict; }
 .route-pair > .code-panel { grid-area: code; position: sticky; top: calc(var(--route-h) + var(--s-2)); }
+/* правая колонка под вердиктом: что проверить глазами, термины, рекомендации модели, CWE */
+.route-pair > .step-aside { grid-area: aside; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: var(--s-3); align-items: start; min-width: 0; }
 .step-panel.trace-panel { position: relative; padding: var(--s-4) var(--s-5); }
 .step-panel .trace { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--s-2); }
 .step-panel .trace-code { font-size: var(--fs-xs); }
@@ -2577,8 +2620,6 @@ body[data-page="finding"] .finding-where { flex: 1 0 100%; margin: 0; }
 .verdict-panel .model-meta { margin: var(--s-2) 0 0; }
 
 /* шаг 3: код и то, что проверить; сворачивается только тело кода */
-.route-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); gap: var(--s-3); align-items: start; margin: var(--s-3) 0; }
-.route-grid > .panel { margin: 0; }
 .code-panel .code-head { margin: 0 0 var(--s-1); }
 .code-panel:not(.is-collapsed) .code-where { display: none; }
 /* сведения о срезе – в одну строку с методом, где хватает ширины */
@@ -2594,10 +2635,11 @@ body[data-page="finding"] .finding-where { flex: 1 0 100%; margin: 0; }
 .code-panel .code-head .step-head { flex: none; margin: 0; }
 .code-where { color: var(--text-2); overflow-wrap: anywhere; }
 .route-pair .code { max-height: calc(100vh - var(--route-h) - var(--bar-h, 96px) - 160px); min-height: 180px; margin: var(--s-2) 0; }
-/* под сеткой шагов 1–3 – что проверить глазами, термины, рекомендации модели, CWE: в ряд, где хватает ширины */
-.route-grid-aside { grid-template-columns: minmax(0, 1fr); }
-.route-grid-aside .step-aside { position: static; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: var(--s-3); align-items: start; }
-.route-grid-aside .step-aside > * { margin: 0; }
+/* текущий файл без масок – второе окно с тем же местом кода: в треть экрана, строка срабатывания видна сразу,
+   остальное – прокруткой внутри окна (бэклог 158) */
+.code-plain-panel { margin: var(--s-3) 0; padding: var(--s-3) var(--s-5); }
+.code-plain p { margin: 0; }
+.code-plain .code { max-height: max(180px, 33vh); margin: var(--s-2) 0 0; }
 /* шаг 5: сводка разборов моделью над решением; последний разбор выделен */
 .model-tally { margin: 0 0 var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--r-md, 8px); background: var(--surface-2, transparent); }
 .model-tally p { margin: 0; }
@@ -2605,7 +2647,6 @@ body[data-page="finding"] .finding-where { flex: 1 0 100%; margin: 0; }
 .code-panel.is-collapsed { padding-block: var(--s-3); }
 .code-panel.is-collapsed .code-head { margin: 0; }
 .code-missing { margin: var(--s-2) 0 0; }
-.step-aside { display: flex; flex-direction: column; gap: var(--s-3); min-width: 0; position: sticky; top: calc(var(--route-h) + 8px); }
 .step-aside > .panel { margin: 0; padding: var(--s-3) var(--s-4); }
 .aside-head { margin: 0 0 6px; font-size: var(--fs-base); }
 .step-aside .checklist { margin: 0; }
@@ -2675,13 +2716,34 @@ body[data-page="sca-finding"] :is(#decision, #sca-set, #sca-set-problems, #hub-s
 .next-step p { margin: 0 0 var(--s-2); }
 .legend-box > summary { font-size: var(--fs-sm); }
 
-/* нижняя панель: решение словом, одна главная кнопка по этапу, «Дальше» */
+/* нижняя панель: решение (три кнопки – второй вид переключателей шага 5), одна главная кнопка по этапу, «Дальше» */
 .bar-decision { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: baseline; gap: 6px; margin: 0; font-size: var(--fs-sm); white-space: nowrap; }
 .bar-decision strong { color: var(--text); }
 .bar-link { font-size: var(--fs-sm); }
+#bar-choice { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; align-items: center; gap: var(--s-1) var(--s-2); }
+.bar-segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-detail-7);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bar-segmented button:hover { background: var(--surface-3); color: var(--text); }
+.bar-segmented button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.bar-segmented button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-soft-ink); box-shadow: var(--shadow-sm); }
+/* выбранное – не только цветом (WCAG 1.4.1) */
+.bar-segmented button[aria-pressed="true"]::before { content: "✓" / ""; font-weight: 700; }
 /* подсказка – между решением и кнопками, в той же строке, если хватает ширины: панель остаётся низкой */
 body[data-page="finding"] .action-bar .bar-decision { order: 0; }
-body[data-page="finding"] .action-bar .bar-hint { order: 1; flex: 1 1 280px; margin: 0; font-size: var(--fs-xs); line-height: 1.35; }
+body[data-page="finding"] .action-bar .bar-hint { order: 1; flex: 1 1 170px; margin: 0; font-size: var(--fs-xs); line-height: 1.35; }
 body[data-page="finding"] .action-bar .bar-actions { order: 2; }
 body[data-page="finding"] .action-bar .bar-status { order: 3; }
 
@@ -2689,11 +2751,9 @@ body[data-page="finding"] .action-bar .bar-status { order: 3; }
   .route-opt { display: none; }
 }
 @media (max-width: 980px) {
-  .route-pair, .route-grid { grid-template-columns: minmax(0, 1fr); }
-  .route-pair { grid-template-rows: auto; grid-template-areas: "trace" "verdict" "code"; }
+  .route-pair { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "trace" "verdict" "code" "aside"; }
   .route-pair > .code-panel { position: static; }
   .trace-ref { position: static; max-width: none; justify-content: flex-start; margin-top: var(--s-2); }
-  .step-aside { position: static; }
   .opinion-grid { grid-template-columns: minmax(0, 1fr); }
   .route-pair .code { max-height: 60vh; }
 }
@@ -2702,6 +2762,8 @@ body[data-page="finding"] .action-bar .bar-status { order: 3; }
   .step-panel { padding: var(--s-3) var(--s-4); }
   .step-panel .trace { grid-template-columns: minmax(0, 1fr); }
   .decision-choice { grid-template-columns: minmax(0, 1fr); }
+  #bar-choice { flex: 1 1 100%; white-space: normal; }
+  .bar-segmented button { flex: 1 1 0; min-width: min-content; justify-content: center; padding: 4px; line-height: 1.2; white-space: normal; }
   .card-top .card-nav { flex-basis: 100%; }
 }
 @media (max-height: 760px) {
@@ -2726,6 +2788,11 @@ body[data-page="finding"] .action-bar .bar-status { order: 3; }
 /* пояснение под галочкой умолчания для разбора кода – только у внешнего провайдера: код ему уходит только проектам с
    отметкой «код не секретный» */
 .provider-form:not(:has(input[name="trust"][value="external"]:checked)) .provider-external-only { display: none; }
+/* «Проверить связь»: шаги запроса в одну сетку – название, исход, время */
+.provider-link p { margin: 0 0 var(--s-1); }
+.link-steps { list-style: none; margin: var(--s-2) 0 0; padding: 0; display: grid; gap: 2px; }
+.link-steps > li { display: grid; grid-template-columns: minmax(0, 260px) 7.5em 4.5em; gap: 0 var(--s-3); justify-content: start; }
+.profile-traffic { margin: var(--s-1) 0; }
 /* подсказка об ответственности оператора – только у сервера API чат-завершений своего контура (ADR-0159) */
 .provider-form:not(:has(input[name="kind"][value="chat_completions"]:checked)) .provider-own-chat,
 .provider-form:has(input[name="trust"][value="external"]:checked) .provider-own-chat { display: none; }
@@ -2840,6 +2907,7 @@ body[data-page="finding"] .action-bar .bar-status { order: 3; }
 .example-facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-size: .92rem; }
 .example-facts dt { color: var(--muted, inherit); }
 .example-facts dd { margin: 0; overflow-wrap: anywhere; }
+.example-dropped span { display: block; }
 .example-state { margin: 0; overflow-wrap: anywhere; }
 .example-state[data-state="failed"] { color: var(--warn-ink); }
 .example-card .cluster { margin-top: auto; }

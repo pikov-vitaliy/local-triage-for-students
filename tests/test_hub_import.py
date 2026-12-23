@@ -156,6 +156,7 @@ def test_summary_matches(tmp_path):
     assert result.summary["total"] == len(result.findings) == 6
 
 
+@pytest.mark.timing
 def test_trailing_row_1048576_is_not_walked(hub_xlsx):
     with zipfile.ZipFile(hub_xlsx) as z:
         sheets = [z.read(n).decode("utf-8") for n in z.namelist() if n.startswith("xl/worksheets/sheet")]
@@ -543,6 +544,7 @@ def parsed_rows(monkeypatch):
     return sizes
 
 
+@pytest.mark.timing
 def test_huge_row_is_refused_before_openpyxl_builds_it(tmp_path, parsed_rows):
     """Строка из 200 000 пустых ячеек (сжимается в килобайты): отказ при просмотре разметки, до того как openpyxl
     соберёт строку целиком, и быстро."""

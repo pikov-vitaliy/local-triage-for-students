@@ -37,20 +37,32 @@ XLSX = {".xlsx", ".xlsm"}
 BINARY_OK = {".woff2"}  # шрифты: текста, который могли бы проверить правила, в них нет
 # частные адреса, которые в пакете нужны, – только в своих строках (ревью сборки А, круги 1–2): три частные сети с
 # точными масками в объявлении _PRIVATE_NETWORKS и в тексте отказа app/llm_net.py; заглушка 10.0.0.5 в подсказках
-# «например …» и в атрибуте placeholder поля адреса. Тот же адрес в другой строке – нарушение.
+# «например …», в их переводе и в атрибуте placeholder поля адреса. Тот же адрес в другой строке – нарушение.
 NETWORKS = {"10.0.0.0": "/8", "172.16.0.0": "/12", "192.168.0.0": "/16"}
 ALLOWED_LINES = {
-    "app/llm_net.py": ("_PRIVATE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (", "fc00::/7). Запрос не отправлен"),
+    "app/llm_net.py": ("_PRIVATE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (", "fc00::/7). Запрос не отправлен",
+                       "это не частная сеть (10.0.0.0/8, 172.16.0.0/12, \""),  # тот же текст в перечне для перевода
     "app/llm_chat.py": ("нужен адрес сервера в сети организации, например http://10.0.0.5:8000/v1\")",),
-    "app/llm_ollama.py": ("нужен адрес сервера в сети организации, например http://10.0.0.5:11434\")",),
+    "app/llm_ollama.py": ("нужен адрес сервера в сети организации, например http://10.0.0.5:11434\")",
+                          "организации, например http://10.0.0.5:11434.\")"),
+    # каталог перевода: те же подсказки – русский ключ и английский текст, вместе с закрывающей кавычкой: продолжение адреса
+    # – уже другой адрес. Подсказка Ollama бывает и концом предложения – с точкой перед кавычкой
+    "app/locales/en/dev42_link.json": ('нужен адрес сервера в сети организации, например http://10.0.0.5:11434"',
+                                       'нужен адрес сервера в сети организации, например http://10.0.0.5:11434."',
+                                       'нужен адрес сервера в сети организации, например http://10.0.0.5:8000/v1"',
+                                       "use a server address in the organization's network, for example http://10.0.0.5:11434\"",
+                                       "use a server address in the organization's network, for example http://10.0.0.5:11434.\"",
+                                       "use a server address in the organization's network, for example http://10.0.0.5:8000/v1\"",
+                                       "это не частная сеть (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7).",
+                                       "this is not a private network (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7)."),
     "app/templates/settings/provider.html": ('placeholder="http://10.0.0.5:11434"',),
 }
 PRIVATE_IP = re.compile(r"(?<![\d.])(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
-                        r"192\.168\.\d{1,3}\.\d{1,3})(?![\d.])")
+                        r"192\.168\.\d{1,3}\.\d{1,3})(?!\d|\.\d)")  # точка в конце предложения – не продолжение адреса
 EMAIL = re.compile(r"(?<![\w.+-])([\w.+-]+)@([\w-]+(?:\.[\w-]+)*\.(?:[^\W\d_]{2,}|xn--[\w-]+))\b")  # и IDN
 ULA = ipaddress.ip_network("fc00::/7")
-IPV6_CANDIDATE = re.compile(r"(?i)(?<![0-9a-f:.])((?:[0-9a-f]{0,4}:){2,8}(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{0,4}))"
-                            r"(?![0-9a-f:]|\.\d)")  # и «…6::» в конце, и смешанная запись с IPv4
+IPV6_CANDIDATE = re.compile(r"(?:\w[\w-]*)?:[\w.]*:[\w:.]*")  # слово с двумя двоеточиями и больше: адрес, может быть, с подписью перед ним
+ESCAPED_SPACE = re.compile(r"\\[nrt]")  # перенос строки и табуляция, записанные в исходнике двумя знаками
 EXAMPLE_DOMAIN = re.compile(r"(?i)(?:^|\.)(?:example(?:\.(?:com|org|net))?|invalid|test|localhost)$")
 
 
@@ -71,6 +83,18 @@ def email_problems(text: str) -> list[str]:
     return out
 
 
+def _ipv6_after_label(word: str) -> str:
+    """Адрес IPv6 в слове: «fd12::1», «node:fd12::1», «fd12::1.» – или "". Слово целиком не адрес – отбрасывается подпись до
+    первого двоеточия, поэтому «fd12::1» внутри публичного «2001:db8:fd12::1» отдельным адресом не считается."""
+    word = re.sub(r"(?<!:):$", "", word.rstrip("."))
+    while word:
+        try:
+            return str(ipaddress.IPv6Address(word)) and word
+        except ValueError:
+            word = word.partition(":")[2]  # причина: подпись, время «12:30:45» и «std::» – не адреса
+    return ""
+
+
 def private_allowed(name: str, text: str, start: int, address: str) -> bool:
     line_start = text.rfind("\n", 0, start) + 1
     line_end = text.find("\n", start)
@@ -87,11 +111,11 @@ def private_allowed(name: str, text: str, start: int, address: str) -> bool:
         column = start - line_start
         if not any(line.find(m) >= 0 and line.find(m) <= column < line.find(m) + len(m) for m in markers):
             return False
-    if name == "app/llm_net.py":  # адрес с полной маской и границей: «10.0.0.0/8», не «10.0.0.0/80»
-        return address in NETWORKS and re.match(re.escape(address + NETWORKS[address]) + r"(?![\d/])", text[start:]) is not None
+    if address in NETWORKS:  # адрес с полной маской и границей: «10.0.0.0/8», не «10.0.0.0/80»
+        return re.match(re.escape(address + NETWORKS[address]) + r"(?![\d/])", text[start:]) is not None
     # заглушка – только как адрес сервера в подсказке: «http://10.0.0.5:11434»
-    return address == "10.0.0.5" and re.match(r"10\.0\.0\.5:(?:11434|8000)\b", text[start:]) is not None and \
-        text[max(0, start - 7):start] == "http://"
+    return name != "app/llm_net.py" and text[max(0, start - 7):start] == "http://" and \
+        re.match(r"10\.0\.0\.5:(?:11434|8000)\b", text[start:]) is not None
 
 
 HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)|\{#.*?(?:#\}|\Z)", re.S)  # и Jinja, и незакрытые – до конца
@@ -124,16 +148,13 @@ def text_problems(name: str, text: str) -> list[str]:
         # почта автора пакета – только в package.json (поле author), это решение автора; в остальных файлах – нарушение
         allowed = AUTHOR_EMAILS if name == "package.json" else set()
         out.extend(f"{name}: {p}" for p in email_problems(text) if not any(a in p for a in allowed))
-    for m in IPV6_CANDIDATE.finditer(text):  # частные IPv6 (ULA, fc00::/7) – любой записью; разбор адреса целиком
-        try:
-            address = ipaddress.IPv6Address(m.group(1))
-        except ValueError:
-            continue
-        if address not in ULA:
+    for m in IPV6_CANDIDATE.finditer(ESCAPED_SPACE.sub("  ", text)):  # частные IPv6 (ULA, fc00::/7) – любой записью
+        shown = _ipv6_after_label(m.group(0))
+        if not shown or (address := ipaddress.IPv6Address(shown)) not in ULA:
             continue
         if str(address) == "fc00::" and re.match(r"/7(?!\d)", text[m.end():m.end() + 3]):
             continue  # обозначение всей сети «fc00::/7» – не адрес
-        out.append(f"{where(m.start())}: частный адрес IPv6 {m.group(1)}")
+        out.append(f"{where(m.start())}: частный адрес IPv6 {shown}")
     for m in PRIVATE_IP.finditer(text):
         if not private_allowed(name, text, m.start(1), m.group(1)):
             out.append(f"{where(m.start())}: частный адрес {m.group(1)} вне перечня разрешённых")

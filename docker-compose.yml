@@ -8,6 +8,9 @@ services:
   # Копии – scripts/backup-db.ps1. Образ закреплён по версии и дайджесту, как базовый образ приложения
   db:
     image: ${TRIAGE_DB_IMAGE:-postgres:17.9-alpine@sha256:6f30057d31f5861b66f3545d4821f987aacf1dd920765f0acadea0c58ff975b1}
+    # Журнал сервера не пишет текст ошибочных запросов и подробности ошибок: в них бывают данные проектов. Те же настройки
+    # у учебного стенда (npm/lib/pg.js, ADR-0155)
+    command: ["postgres", "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse"]
     restart: unless-stopped
     stop_grace_period: 60s
     environment:

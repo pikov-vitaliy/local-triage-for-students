@@ -60,6 +60,14 @@ def ask(client: MessagesClient, **kw):
     return client.chat_json("test-model", MESSAGES, FIELDS, REQUIRED, ENUMS, **kw)
 
 
+@pytest.mark.parametrize("text,remark", [("", "пустой ответ"), ("Находка ложная.", "в ответе нет объекта JSON"),
+                                         ('{"verdict": 1} {"verdict": 2}', "в ответе несколько объектов JSON")])
+def test_unusable_answer_names_its_own_reason(fake, text, remark):
+    fake.answers += [("text", text)] * 3
+    with pytest.raises(LlmError, match=f"не по формату: {remark}"):
+        ask(client_of(fake, response_mode="none"))
+
+
 def lower(headers: dict[str, str]) -> dict[str, str]:
     return {k.lower(): v for k, v in headers.items()}
 

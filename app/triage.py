@@ -24,7 +24,8 @@ import os
 import statistics
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +44,8 @@ from app.executors import (DROP_PAUSE_NOTE, DROP_SHARE_PAUSE, DROP_STREAK_PAUSE,
                            snapshot_options, thinking_limit, unload_allowed_of)
 from app.llm import (DEFAULT_OPTIONS, LlmError, PromptOverflowError, estimate_tokens, gate_for,
                      model_answered, norm_model_name, outcome_unknown, prompt_budget, prompt_fits, prompt_tokens)
-from app.llm_chat import OWN_MODEL_MISSING
+from app.llm_chat import OWN_MODEL_MISSING, ChatCompletionsClient
+from app.llm_link import recorded_request
 from app.llm_ollama import OllamaClient
 from app.lockfile import LockUnsure
 from app.storage import CommitUnknown
@@ -75,6 +77,10 @@ PARTIAL_NOTE = i18n.N_(" Замеры скорости по этой наход�
 # ошибка с этой пометкой целиком («{ошибка}» + PARTIAL_NOTE) – шаблон для показа на языке интерфейса: узнаются и
 # ошибка (например, «нет ответа за N» своего сервера), и пометка (run_errors.shown_error)
 PARTIAL_TEXT = i18n.N_("{error} Замеры скорости по этой находке неполные: ответа модели целиком нет.")
+RETRY_NO_ANSWER_TEXT = i18n.N_("{error} Автоматический повтор после обрыва не получил ответа модели: {retry}")  # так же
+# отказ клиента удалённого API по окну профиля целиком («{ошибка} {REMOTE_WINDOW_NOTE}») – так же, шаблоном
+REMOTE_WINDOW_TEXT = i18n.N_("{error} Увеличьте «Окно контекста модели» или уменьшите «Предел ответа» в профиле провайдера "
+                             "и разберите находку ещё раз.")
 # Занятая база или нечитаемый замок папки данных при записи результата находки (Э2): это не ошибка находки –
 # запись повторяется, затем прогон встаёт на паузу, а находка остаётся в очереди
 # Неизвестный исход COMMIT в прогоне – как занятая база: повтор и пауза, находка не считается ошибкой. Все записи под retry_busy
@@ -201,14 +207,20 @@ SLOW_NOT_HELPED = i18n.N_("Модель работала медленно ({tps}
 # (run_errors.shown_error), по этому списку: точный текст, шаблон с подстановками или фраза внутри составного текста.
 FAILURE_TEMPLATE = i18n.N_("{what}: {error} (ошибка {eid})")  # формат logsafe.failure_text
 STORED_TEXTS = (
-    CLONE_GONE_NOTE, CHANGED_NOTE, CODE_CHANGED_NOTE, PARTIAL_NOTE, PARTIAL_TEXT, DB_UNKNOWN_PAUSE, DB_RUN_PAUSE,
+    CLONE_GONE_NOTE, CHANGED_NOTE, CODE_CHANGED_NOTE, PARTIAL_NOTE, PARTIAL_TEXT, RETRY_NO_ANSWER_TEXT, DB_UNKNOWN_PAUSE, DB_RUN_PAUSE,
     DB_BUSY_PAUSE, LEGACY_RUN_NOTE, DISABLED_PROFILE_NOTE, PAUSE_OLLAMA_NOTE, PAUSE_PROVIDER_NOTE, PAUSE_SERVER_NOTE,
-    PAUSE_SERVER_TEXT, PAYMENT_NOTE, PROMPT_DOUBT_NOTE, REMOTE_WINDOW_NOTE, APP_STOPPED_NOTE, RUN_PROJECT_MISSING,
+    PAUSE_SERVER_TEXT, PAYMENT_NOTE, PROMPT_DOUBT_NOTE, REMOTE_WINDOW_NOTE, REMOTE_WINDOW_TEXT,
+    APP_STOPPED_NOTE, RUN_PROJECT_MISSING,
     PROMPT_CHANGED, INTERNAL_ERROR, MODEL_NOT_LISTED,
     MODEL_NOT_IN_OLLAMA, NO_SNAPSHOT_NOTE, FINDING_GONE_NOTE, NO_CODE_NOTE, RETRY_NO_ANSWER, RETRY_ALSO_SILENT,
     UNLOAD_FORBIDDEN_NOTE, SLOW_RELOAD_FAILED, UNLOAD_INTERRUPTED, UNLOAD_TIMEOUT, SLOW_RELOADED, SLOW_NOT_HELPED,
     FAILURE_TEMPLATE, i18n.N_("Не удалось собрать контекст"), i18n.N_("Не удалось сохранить срез"),
     i18n.N_("Не удалось собрать промпт"), i18n.N_("Ответ модели не разобран"), i18n.N_("Не удалось сохранить вердикт"),
+    # замечания prompts.check_verdict_answer – части ошибки «ответила не по формату»
+    i18n.N_("«why»: пусто – нужны шаги рассуждения со ссылками «строка N»"),
+    i18n.N_("«check_by_eye»: пусто – нужны 2–4 пункта, что проверить в коде, со ссылками «строка N»"),
+    i18n.N_("«fix»: пусто – для true_positive нужно конкретное изменение кода"),
+    i18n.N_("«hub_comment»: без ссылок и разметки текста не осталось – нужен довод обычным текстом"),
 )
 
 
@@ -602,6 +614,9 @@ class TriageRunner:
         self._unsaved_errors: dict[int, str] = {}  # прогоны, чьё состояние «ошибка» не удалось записать
         # прогоны, чью паузу из-за занятой базы не удалось записать (Э2): причина – запишется позже
         self._unsaved_pauses: dict[int, str] = {}
+        # отметки неполного замера (номер прогона, номер в run_items), которые не записались: находка осталась в очереди,
+        # отметка встанет до её повторного разбора (_save_pending_errors). Читает и пишет только поток очереди
+        self._unsaved_partials: set[tuple[int, int]] = set()
         # обрывы без ответа у внешнего провайдера по прогону: {run_id: {"drops", "streak", "done"}}; каскад – пауза
         # прогона после находки (DROP_STREAK_PAUSE, DROP_SHARE_PAUSE); счёт заново после «Продолжить»
         self._drops: dict[int, dict[str, int]] = {}
@@ -853,6 +868,16 @@ class TriageRunner:
                 values['phase_since'] = time.time()
             self._live.setdefault(run_id, {}).update(values)
 
+    @contextmanager
+    def _model_busy(self, run_id: int) -> Iterator[None]:
+        """Обращение к модели: счёт «идёт N с» в карточке – только внутри него. Повторы счёт не обнуляют, как и total_s
+        в замерах ответа; при любом исходе он снимается до проверки связи, записи ошибки и сохранения."""
+        self._set_live(run_id, model_since=time.monotonic())
+        try:
+            yield
+        finally:
+            self._set_live(run_id, model_since=None)
+
     # ---------------------------------------------------------------- состояние для страницы прогона
 
     def run_status(self, run_id: int) -> dict | None:
@@ -886,7 +911,9 @@ class TriageRunner:
             elapsed = round(working)
         current = None
         if run["state"] == "running" and live.get("hub_id") and live.get("since"):
+            asked = live.get("model_since")  # None – обращения к модели нет (_model_busy)
             current = {"hub_id": live.get("hub_id"), "finding_id": live.get("finding_id"),
+                       "model_s": round(time.monotonic() - asked) if asked is not None else None,
                        "phase": live.get("phase", ""), "seconds": round(max(0, time.monotonic() - live.get('since_monotonic', time.monotonic()))),
                        **{k:live.get(k) for k in ('phase_since','request_started_at','last_model_event_at','attempt')}}
         total = int(run["total"] or 0)
@@ -1000,6 +1027,9 @@ class TriageRunner:
                 self._controls.pop(run_id, None)
                 if (self.db.get_run(run_id) or {}).get("state") in FINAL_RUN_STATES:
                     self._slow.pop(run_id, None)
+        for run_id, item_id in sorted(self._unsaved_partials):  # у завершённой находки ничего не меняет
+            self.db.mark_item_partial(run_id, item_id)
+            self._unsaved_partials.discard((run_id, item_id))
         with self._lock:
             pending = dict(self._unsaved_errors)
         for run_id, text in pending.items():
@@ -1443,15 +1473,18 @@ class TriageRunner:
             # validate – проверка ответа по существу (пустой fix у истинной, комментарий для Hub без текста):
             # замечания ведут к повтору, как ответ не по формату. Контекст журнала обмена с моделью: обращения
             # внутри вызова (в том числе /api/tags перед отправкой кода) помечаются прогоном и находкой.
-            with model_traffic.context(purpose="triage", run_id=run_id, hub_id=hub_id, project_id=project_id):
+            with (model_traffic.context(purpose="triage", run_id=run_id, hub_id=hub_id, project_id=project_id),
+                  self._model_busy(run_id)):
                 client.timeout = call_timeout  # срок одного обращения: у рассуждающего запроса – свой
                 drop_error: LlmError | None = None
                 while True:
                     try:
-                        obj, stats = client.chat_json(model, messages, VERDICT_FIELDS, VERDICT_REQUIRED, VERDICT_ENUMS,
-                                                      options=sent_options, think=think_per_send, types=VERDICT_TYPES,
-                                                      validate=check_verdict_answer, progress=progress,
-                                                      json_schema=schema_mode)
+                        # итог – для «Начала работы»
+                        with recorded_request(self.db, execution, "triage", after_drop=drop_error is not None):
+                            obj, stats = client.chat_json(model, messages, VERDICT_FIELDS, VERDICT_REQUIRED,
+                                                          VERDICT_ENUMS, options=sent_options, think=think_per_send,
+                                                          types=VERDICT_TYPES, validate=check_verdict_answer,
+                                                          progress=progress, json_schema=schema_mode)
                         break
                     except (SendNotAllowed, PromptOverflowError) as e:
                         if drop_error is not None:
@@ -1495,15 +1528,13 @@ class TriageRunner:
             # Ollama насчитала в промпте любой из попыток больше, чем помещается в окно вместе с ответом, начало
             # промпта могло быть обрезано вместе с системным сообщением: такому ответу не доверяем (chat_json).
             measures = self._measures(e.stats, time.monotonic() - started)
-            # у удалённого API это отказ его клиента до отправки по окну профиля (запрос не ушёл, не оплачен): совет
-            # про MODEL_NUM_CTX Ollama здесь ложный – текст клиента и совет про профиль; у своего сервера – и на
-            # повторе после прежних отправок (откат формата, повтор не по формату; ADR-0159), его замеры – из ошибки
-            remote_kind = str((execution or {}).get("kind") or "ollama") in REMOTE_KINDS
-            client_refused = remote_kind and (own_chat_server(execution) or not getattr(e, "sent", False))
-            text = f"{e} {REMOTE_WINDOW_NOTE}" if client_refused else PROMPT_DOUBT_NOTE
+            # у удалённого API это отказ его клиента до отправки по окну профиля (этот запрос не ушёл, не оплачен): совет
+            # про MODEL_NUM_CTX Ollama здесь ложный – текст клиента и совет про профиль, в том числе на повторе после
+            # прежних отправок (откат формата, повтор не по формату; ADR-0159), их замеры – из ошибки
+            text = f"{e} {REMOTE_WINDOW_NOTE}" if remote else PROMPT_DOUBT_NOTE
             partial = _stats_partial(e)
-            self.db.finish_item(run_id, item_id, "error", case_hash=chash, error=text + (PARTIAL_NOTE if partial else ""),
-                                stats_partial=partial, **measures)
+            self._finish_failed(run_id, item_id, partial, case_hash=chash, error=text + (PARTIAL_NOTE if partial else ""),
+                                **measures)
             return ""
         except LlmError as e:
             partial = _stats_partial(e)
@@ -1534,8 +1565,8 @@ class TriageRunner:
                 # расходом ответа; служебный опрос сервера не нужен – его сбой не оставит находку в очереди и не
                 # отправит её заново после «Продолжить» (ревью круг 15, находка 1); метка отправки снимается записью
                 measures = self._measures(e.stats, time.monotonic() - started)
-                self.db.finish_item(run_id, item_id, "error", case_hash=chash,
-                                    error=str(e) + (PARTIAL_NOTE if partial else ""), stats_partial=partial, **measures)
+                self._finish_failed(run_id, item_id, partial, case_hash=chash,
+                                    error=str(e) + (PARTIAL_NOTE if partial else ""), **measures)
                 return ""
             if external and getattr(e, "status", None) == 402:
                 # нужна оплата: запрос провайдер не принял – метка снимается, находка остаётся в очереди, прогон –
@@ -1551,13 +1582,20 @@ class TriageRunner:
             # Модель могла сгенерировать ответ не по формату: её токены и время входят в среднюю скорость
             # прогона; после сбоя связи замеры прерванной попытки неизвестны – находка помечается
             measures = self._measures(e.stats, time.monotonic() - started)
-            self.db.finish_item(run_id, item_id, "error", case_hash=chash,
-                                error=str(e) + (PARTIAL_NOTE if partial else ""), stats_partial=partial, **measures)
+            self._finish_failed(run_id, item_id, partial, case_hash=chash,
+                                error=str(e) + (PARTIAL_NOTE if partial else ""), **measures)
             return ""
         eta_sample = self._observe_speed(run, stats)
         self._set_live(run_id, phase='saving')
         seconds = time.monotonic() - started
-        measures = self._measures(stats, seconds)
+        # после обрыва замеры неполные: что модель успела сгенерировать в оборванной попытке, неизвестно; так же – после
+        # отправки, которую свой сервер отклонил без расхода (ADR-0159). Отметка – в measures: она нужна при любом исходе
+        # находки после ответа модели, а не только при записанном вердикте
+        partial = bool(stats.drop_retries or stats.unmetered_sends)
+        measures = {**self._measures(stats, seconds), "stats_partial": partial}
+        if partial:
+            # до записи вердикта: если база окажется занята, находка вернётся в очередь уже с отметкой
+            self._mark_partial(run_id, item_id)
         try:
             # срез, который видела модель (в том же представлении, что в промпте): номера строк-доказательств вне
             # него отбрасываются, при сверке differs уверенность ограничена (ADR-0080)
@@ -1609,13 +1647,9 @@ class TriageRunner:
         if linked is None:
             return ""
         if linked:
-            # после обрыва замеры неполные: что модель успела сгенерировать в оборванной попытке, неизвестно; так же –
-            # после отправки, которую свой сервер отклонил без расхода (ADR-0159); время находки с повтором – не образец
-            # для оценки оставшегося
-            partial = bool(stats.drop_retries or stats.unmetered_sends)
+            # неполный замер (stats_partial в measures) в оценку оставшегося времени finish_item не берёт
             retry_busy(lambda: self.db.finish_item(run_id, item_id, "done", case_hash=chash, verdict_id=verdict_id,
-                                                   eta_sample=eta_sample and not partial,
-                                                   stats_partial=partial, **measures))
+                                                   eta_sample=eta_sample, **measures))
         else:
             retry_busy(lambda: self.db.finish_item(run_id, item_id, "skipped", case_hash=chash, error=CHANGED_NOTE,
                                                    **measures))
@@ -1665,7 +1699,7 @@ class TriageRunner:
 
     def _observe_speed(self, run: dict, stats: Any) -> bool:
         """Учесть скорость законченного ответа. True – ответ годится для оценки оставшегося времени, False –
-        медленный ответ (до перезагрузки) или первый ответ после загрузки модели. При медленном режиме
+        медленный ответ (до перезагрузки) или первый ответ после автоматической перезагрузки. При медленном режиме
         помечает перезагрузку (её выполнит _reload_slow_model между находками) или записывает предупреждение.
         """
         tps = float(getattr(stats, "eval_tps", 0) or 0)
@@ -1855,10 +1889,28 @@ class TriageRunner:
         LlmStats.unmetered_sends): отметка неполных замеров сохраняется у неё до окончательной записи
         (Database.finish_item), иначе после «Продолжить» замер считался бы полным и вошёл в оценку времени."""
         if getattr(getattr(error, "stats", None), "unmetered_sends", 0):
+            self._mark_partial(run_id, item_id)
+
+    def _mark_partial(self, run_id: int, item_id: int) -> None:
+        """Отметка неполного замера у находки в очереди. База занята – разбор не прерывается: отметка остаётся в памяти
+        и встанет до повторного разбора находки (_save_pending_errors)."""
+        try:
             self.db.mark_item_partial(run_id, item_id)
+        except BUSY_ERRORS as e:
+            self._unsaved_partials.add((run_id, item_id))
+            log_failure(log, "отметка неполного замера не записана заранее (прогон %s)", e, run_id)
+
+    def _finish_failed(self, run_id: int, item_id: int, partial: bool, **values: Any) -> None:
+        """Находка – «ошибка» после обращения к модели. Если запись не удалась, находка остаётся в очереди, а её отметка
+        неполного замера – в памяти (_unsaved_partials); у записанной «ошибки» отложенная отметка ничего не меняет."""
+        if partial:
+            self._unsaved_partials.add((run_id, item_id))
+        self.db.finish_item(run_id, item_id, "error", stats_partial=partial, **values)
 
     @staticmethod
     def _server_alive(client: OllamaClient) -> bool:
+        if isinstance(client, ChatCompletionsClient):
+            client.forget_models()
         try:
             client.version()
         except LlmError:

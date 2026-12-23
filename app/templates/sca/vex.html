@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "macros.html" import icon, project_tabs %}
+{% block title %}VEX · {{ project.name }} · {{ _("Локальный триаж") }}{% endblock %}
+{% block page %}sca-vex{% endblock %}
+{% block crumbs %}<a href="/">{{ _("Проекты") }}</a><span aria-hidden="true"> / </span><a class="crumb-project" href="/projects/{{ project.id }}">{{ project.name }}</a><span aria-hidden="true"> / </span><a href="/projects/{{ project.id }}/sca">SCA</a><span aria-hidden="true"> / </span><span aria-current="page">VEX</span>{% endblock %}
+{% block subnav %}{{ project_tabs(project, counts.total, stats.sca, "sca", counts.defects) }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ _("Выгрузка VEX (CycloneDX)") }}</h1>
+    <p class="page-sub">{{ _("Решения по находкам SCA текущей выгрузки в формате CycloneDX 1.6 – для Dependency-Track и других программ, которые читают VEX. Файл сохраняется на ваш компьютер, передаёте его вы сами.") }}</p>
+  </div>
+  <div class="page-actions">
+    {% if not empty_reason %}<a class="btn btn-primary" id="vex-download" href="/projects/{{ project.id }}/sca/vex.json">{{ icon("download") }}{{ _("Скачать VEX") }}</a>{% endif %}
+    <a class="btn btn-ghost" href="/projects/{{ project.id }}/sca">{{ icon("arrow-left") }}{{ _("К списку SCA") }}</a>
+  </div>
+</div>
+{% if empty_reason %}
+<div class="callout callout-warn" role="note" id="vex-empty"><p><strong>{{ _("Файла нет.") }}</strong> {{ empty_reason }}</p></div>
+{% else %}
+<div class="callout callout-info" role="note" id="vex-private"><p>{{ _("Обоснование оператора идёт в файл как написано, но без внутренних номеров анализатора и ссылок, в которых они есть. Если в нём назван путь или проект, они останутся: проверьте файл перед передачей. Имя и версия компонента – как в выгрузке или в сведениях Hub. Номеров находок, кодовых баз и названия проекта приложение в файл не добавляет.") }}</p></div>
+{% endif %}
+<section class="panel" aria-labelledby="vex-counts-title">
+  <h2 id="vex-counts-title">{{ _("Состав файла") }}</h2>
+  <dl class="terms">
+    <dt>{{ _("Находок SCA в текущей выгрузке") }}</dt><dd id="vex-findings">{{ export.findings }}</dd>
+    <dt>{{ _("Находок в файле") }}</dt><dd id="vex-represented">{{ export.represented }}</dd>
+    <dt>{{ _("Пропущено: нет имени или версии компонента") }}</dt><dd id="vex-skipped-coordinates">{{ export.skipped.coordinates }}</dd>
+    <dt>{{ _("Пропущено: нет публичного идентификатора уязвимости") }}</dt><dd id="vex-skipped-identifier">{{ export.skipped.identifier }}</dd>
+    <dt>{{ _("Пар «находка – уязвимость»") }}</dt><dd id="vex-pairs">{{ export.pairs }}</dd>
+    <dt>{{ _("Записей в файле") }}</dt><dd id="vex-records">{{ export.records|length }}</dd>
+    <dt>{{ _("Повторов объединено") }}</dt><dd id="vex-repeats">{{ export.repeats }}</dd>
+  </dl>
+</section>
+<section class="panel" aria-labelledby="vex-notes-title">
+  <h2 id="vex-notes-title">{{ _("Что проверить") }}</h2>
+  <dl class="terms">
+    <dt>{{ _("Записей, где решения по находкам разошлись") }}</dt><dd><span id="vex-diverged">{{ export.diverged }}</span> – {{ _("в файле «анализируется», без обоснования") }}</dd>
+    <dt>{{ _("Находок с решением, но без обоснования") }}</dt><dd><span id="vex-bare">{{ export.bare }}</span> – {{ _("текста нет, он начинается как заготовка агента к другому выводу или пуст после удаления внутренних номеров и ссылок с ними") }}{% if export.drafts %}
+      <p class="small" id="vex-drafts">{{ _("Обоснование не вошло в файл, потому что начинается как заготовка агента к другому выводу, у находок: {numbers}. Если текст ваш, начните его иначе и сохраните решение.", numbers=export.drafts|join(", ")) }}</p>{% endif %}</dd>
+    <dt>{{ _("Компонентов без purl") }}</dt><dd><span id="vex-without-purl">{{ export.without_purl }}</span> – {{ _("экосистема неизвестна или координаты неполные; группу приложение не подставляет") }}</dd>
+    <dt>{{ _("Компонентов, у которых имя или версия похожи на путь") }}</dt><dd><span id="vex-paths">{{ export.paths|length }}</span> – {{ _("в файл они идут как есть; проверьте, можно ли их передавать") }}{% if export.paths %}
+      <ul class="small" id="vex-path-names">{% for name in export.paths %}<li class="mono break">{{ name }}</li>{% endfor %}</ul>{% endif %}</dd>
+    <dt>{{ _("Действующих решений о применимости уязвимостей") }}</dt><dd><span id="vex-applicability">{{ applicability }}</span> – {{ _("в файл они не входят, учтите их отдельно") }}</dd>
+  </dl>
+</section>
+{% endblock %}

@@ -8,7 +8,8 @@
 «Проверить» – версия и модели сервера по введённым значениям (у сервера в сети – после подтверждения
 адресов, в которые разрешилось имя); «Пробный ответ» – короткая генерация сохранённым профилем под общим правом на
 генерацию. Профиль 1 – «Адрес Ollama» и «Модель по умолчанию» страницы «Настройки» (П23): адрес, модель и класс
-правятся там, здесь – остальное. Страница работает без скриптов.
+правятся там, здесь – остальное. Страница работает без скриптов. «Проверить связь» – у сохранённого внешнего профиля:
+один запрос списка моделей по шагам (имя, соединение, TLS, ответ), без генерации (app/llm_link.py).
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from app import i18n, model_traffic
 from app.db import DEFAULT_PROVIDER_ID
 from app.executors import (CHAT_TIMEOUT_S, REMOTE_KINDS, ProbeBusy, apply_chat, chat_settings, generation,
                            new_client, probe_generation, same_model, server_of, service_client)
-from app import llm_net
+from app import llm_link, llm_net
 from app.llm_net import external_enabled
 from app.llm import LlmError, outcome_unknown
 from app.run_errors import shown_error
@@ -84,7 +85,9 @@ def form_page(request: Request, profile: dict | None, values: dict, errors: dict
               check: dict | None = None, notice: str = "", error: str = "", status_code: int = 200) -> HTMLResponse:
     settings = settings_of(request)
     pid = profile["id"] if profile else None
+    link = check_entry(db_of(request), profile, "link") if profile else None
     context = {
+        "link": llm_link.link_view(profile, link) if link else None,
         "profile": profile, "values": values, "errors": errors or {}, "check": check or {}, "notice": notice,
         "error": error, "fixed": pid == DEFAULT_PROVIDER_ID, "trust_labels": TRUST_LABELS,
         "own_chat_trust_labels": OWN_CHAT_TRUST_LABELS,
@@ -309,7 +312,7 @@ async def provider_post(request: Request, pid: int | None):
             return form_page(request, profile, parsed.values, {},
                              {**run_check(request, profile, parsed.values, key, use_saved=wants_key), **entered,
                               "key_used": bool(key) and parsed.values["trust"] in ("lan", "external")})
-        if action in ("probe", "search_check") and profile is not None and not fixed:
+        if action in ("probe", "search_check", "link_check") and profile is not None and not fixed:
             # кнопки работают с сохранённым профилем: сначала – сохранение формы (иначе поля
             # заполнены, а проверка шла бы по прежнему профилю)
             saved = persist()
@@ -349,6 +352,8 @@ async def provider_post(request: Request, pid: int | None):
                                            else f"{seconds:.1f}"))
         if action == "search_check":
             return search_check(request, profile, parsed.values, entered)
+        if action == "link_check":
+            return link_check(request, profile, parsed.values, entered)
         saved = persist()
         if not isinstance(saved, tuple):
             return saved
@@ -367,9 +372,10 @@ async def provider_post(request: Request, pid: int | None):
 CHECKS_KEY = "provider_checks"  # итоги «пробного ответа» и «проверки поиска» для панели «Начало работы»
 
 
-def record_check(db, profile: dict | None, kind: str, ok: bool) -> None:
-    """Итог проверки профиля (probe – пробный ответ, search – поиск) вместе с версией профиля: после правки профиля
-    итог считается устаревшим (план стенда, раздел 5)."""
+def record_check(db, profile: dict | None, kind: str, ok: bool, key: str | None = None, **details: Any) -> None:
+    """Итог проверки профиля (probe – пробный ответ, search – поиск, link – связь) вместе с версией профиля: после
+    правки профиля итог считается устаревшим (план стенда, раздел 5). key – отпечаток ключа, снятый до проверки;
+    details – подробности проверки связи (исход, статус, шаги)."""
     if not profile:
         return
     from app.db import now_iso
@@ -378,7 +384,7 @@ def record_check(db, profile: dict | None, kind: str, ok: bool) -> None:
     entry = (current or {}).get(str(profile["id"])) if isinstance(current, dict) else None
     entry = dict(entry) if isinstance(entry, dict) else {}
     entry[kind] = {"ok": bool(ok), "at": now_iso(), "version": int(profile.get("version") or 0),
-                   "key": key_print(db, profile["id"])}
+                   "key": key_print(db, profile["id"]) if key is None else key, **details}
     db.update_json_entry(CHECKS_KEY, str(profile["id"]), entry)
 
 
@@ -390,15 +396,43 @@ def key_print(db, provider_id: int) -> str:
     return hashlib.sha256(str(entry["key"]).encode("utf-8")).hexdigest()[:16] if entry else ""
 
 
-def check_state(db, profile: dict, kind: str) -> str:
-    """passed, failed или none (не проверялся или профиль менялся после проверки)."""
+def check_entry(db, profile: dict, kind: str) -> dict | None:
+    """Записанный итог проверки или None: не проверялся, либо профиль или ключ менялись после проверки."""
     current = db.get_settings().get(CHECKS_KEY)
     entry = ((current or {}).get(str(profile["id"])) or {}).get(kind) if isinstance(current, dict) else None
     if not isinstance(entry, dict) or int(entry.get("version") or 0) != int(profile.get("version") or 0):
-        return "none"
+        return None
     if entry.get("key", "") != key_print(db, profile["id"]):
-        return "none"  # ключ заменён или удалён после проверки
-    return "passed" if entry.get("ok") else "failed"
+        return None  # ключ заменён или удалён после проверки
+    return entry
+
+
+def check_state(db, profile: dict, kind: str) -> str:
+    """passed, failed или none (не проверялся или профиль менялся после проверки)."""
+    entry = check_entry(db, profile, kind)
+    return "none" if entry is None else "passed" if entry.get("ok") else "failed"
+
+
+def link_check(request: Request, profile: dict | None, values: dict, entered: dict) -> HTMLResponse:
+    """«Проверить связь»: один запрос списка моделей сохранённым внешним профилем, без генерации. Выключенный профиль и
+    снятый LLM_EXTERNAL – отказ до обращения к сети; итог прежней проверки тогда не меняется."""
+    db = db_of(request)
+    refusal = (i18n._("Сначала сохраните профиль.") if profile is None else
+               i18n._("Проверка связи – для профиля внешнего провайдера в интернете. Свой сервер проверяет кнопка "
+                      "«Проверить».") if str(profile.get("trust")) != "external" else
+               i18n._("Связь не проверена: внешние провайдеры выключены на этой установке (LLM_EXTERNAL).")
+               if not external_enabled() else
+               i18n._("Связь не проверена: профиль выключен. Включите его и повторите.")
+               if not profile.get("enabled") else "")
+    if refusal:
+        return form_page(request, profile, values, check=entered, error=refusal, status_code=400)
+    key = key_print(db, profile["id"])  # до запроса: ключ, заменённый во время проверки, её итог не наследует
+    client = service_client(web_of(request).make_client, server_of(profile), db)
+    with model_traffic.context(purpose="models"):
+        result = llm_link.check_link(client, str(profile["kind"]), str(profile["default_model"] or ""))
+    log.info("проверка связи: профиль %s, исход %s, HTTP %s", profile["id"], result["outcome"], result["status"] or "–")
+    record_check(db, profile, "link", result["outcome"] == "ok", key, **result)
+    return form_page(request, profile, values, check=entered)
 
 
 def search_check(request: Request, profile: dict | None, values: dict, entered: dict) -> HTMLResponse:

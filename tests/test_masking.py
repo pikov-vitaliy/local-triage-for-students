@@ -154,6 +154,7 @@ def test_authorization_and_references_in_code_stay(line):
     assert masked(line) == (line, {})
 
 
+@pytest.mark.timing
 def test_pathological_inputs_are_linear():
     cases = ['\\"' * 40_000, "'a" * 40_000, '"' * 80_000, "password: |\n" + "  demo-low-entropy-value\n" * 40_000,
              "x.equals(" + '"a", ' * 20_000 + ")", '"' + "a" * 200_000]
@@ -340,6 +341,7 @@ def test_code_stays_intact(line):
     assert masked(line) == (line, {}), "строки, важные для разбора, не маскируются"
 
 
+@pytest.mark.timing
 def test_long_lines_are_fast():
     rnd = random.Random(1)
     alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"

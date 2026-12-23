@@ -11,7 +11,7 @@ import pytest
 from playwright.sync_api import expect
 
 from e2e_support import (DEMO_REPOS, create_demo, e2e_reply, make_fake_ollama, open_page, run_triage, start_app,
-                         stop_app, wait_run_done)
+                         stop_app, wait_run_done, tasks_answer)
 
 pytestmark = pytest.mark.e2e
 
@@ -124,10 +124,10 @@ def test_model_activity_is_warned_only_after_silence(ui):
     mock = {"state": state}
 
     def status(route):
-        route.fulfill(json=mock["state"])
+        route.fulfill(json=tasks_answer(mock["state"]))
 
     watch.allowed_errors.append("net::ERR_FAILED")  # поток событий не нужен: состояние подменяет status
-    page.route(f"**/runs/{run_id}/status", status)
+    page.route("**/api/tasks/active*", status)  # опрос страницы прогона – общий (план dev42)
     page.route(f"**/runs/{run_id}/events", lambda route: route.abort())
     page.reload()
     expect(page.locator("#obs-health")).to_contain_text("Последние данные модели")

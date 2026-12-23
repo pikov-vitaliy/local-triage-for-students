@@ -23,18 +23,17 @@ function writeJsonAtomic(file, data) {
   fsx.renameSync(tmp, file);
 }
 
-function readJson(file, fallback = null) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return fallback;
-  }
+/** Объект из файла; файла нет или его содержимое повреждено – null; не прочитан – отказ: дальше была бы запись поверх. */
+function readJson(file) {
+  const got = fsx.readJsonFile(file);
+  if (got.state === 'denied') throw fsx.unread(file, got.code);
+  return got.state === 'ok' ? got.data : null;
 }
 
 function load(home) {
   const file = path.join(home, 'stand.json');
   const data = readJson(file);
-  if (data && typeof data === 'object' && PHASES.includes(data.phase)) return { file, data, existed: true };
+  if (data && PHASES.includes(data.phase)) return { file, data, existed: true };
   return { file, data: { schema: 1, id: crypto.randomBytes(8).toString('hex'), phase: 'none' }, existed: false };
 }
 
@@ -43,4 +42,19 @@ function save(state, changes = {}) {
   writeJsonAtomic(state.file, state.data);
 }
 
-module.exports = { PHASES, load, save, readJson, writeJsonAtomic };
+/** Запись о начатой публикации примеров – в служебной папке: только по ней стенд узнаёт свой временный каталог и свою метку. */
+function demoRecordFile(home) {
+  return path.join(home, 'demo-publish.json');
+}
+
+/** Прерванная публикация примеров: запись и токены меток в её временном каталоге (mark) и в опубликованном проекте (shown, файл
+ * published); null – записи нет. Только чтение, не прочитано – отказ: одно и то же для запуска и для --doctor. */
+function demoRecord(home, codeDir) {
+  const record = readJson(demoRecordFile(home));
+  if (!record || !record.dir || !record.token) return null;
+  const published = path.join(codeDir, 'local-triage-demo', fsx.MARK);
+  const [mark, shown] = [path.join(String(record.dir), fsx.MARK), published].map((file) => (fsx.contentOf(file) || '').trim());
+  return { record, published, mark, shown };
+}
+
+module.exports = { PHASES, load, save, readJson, writeJsonAtomic, demoRecordFile, demoRecord };

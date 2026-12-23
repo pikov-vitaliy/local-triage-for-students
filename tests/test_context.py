@@ -587,6 +587,7 @@ def test_export_only_respects_max_chars():
 
 # ============================================================================ линейность разбора
 
+@pytest.mark.timing
 def test_lexers_are_linear():
     import time
 
@@ -598,6 +599,7 @@ def test_lexers_are_linear():
         assert len(blank) == len(text)
 
 
+@pytest.mark.timing
 def test_secret_pass_is_linear_on_comments(mask_key):
     import time
 
@@ -609,6 +611,7 @@ def test_secret_pass_is_linear_on_comments(mask_key):
         assert "alpha" not in out and out.count("\n") == text.count("\n")
 
 
+@pytest.mark.timing
 def test_code_blocks_on_long_headers_are_fast():
     import time
 

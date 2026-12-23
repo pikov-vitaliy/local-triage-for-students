@@ -317,6 +317,42 @@
      "codebase": "identity"
     }
    ]
+  },
+  {
+   "id": "vulnserver",
+   "number": 11,
+   "title": "Vulnserver",
+   "repo_url": "https://github.com/stephenbradshaw/vulnserver",
+   "commit": "bbfc3a995bc9b8b0d1b350990fa328d5435c67d5",
+   "commit_date": "2020-10-09T00:40:04Z",
+   "license": "BSD-3-Clause",
+   "license_evidence": "LICENSE.TXT: \"Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met\" (три условия BSD-3-Clause); readme.md, раздел License: \"See LICENSE.txt.\"; то же в заголовках vulnserver.c и essfunc.c",
+   "codebases": [
+    {
+     "name": "vulnserver",
+     "path": "",
+     "languages": "C"
+    }
+   ],
+   "manifests": []
+  },
+  {
+   "id": "exploit-me",
+   "number": 12,
+   "title": "exploit_me",
+   "repo_url": "https://github.com/bkerler/exploit_me",
+   "commit": "3221bc691c110942439a35e27ebc46ceb5101223",
+   "commit_date": "2026-11-20T09:53:21Z",
+   "license": "MIT",
+   "license_evidence": "LICENSE: \"MIT License ... Copyright (c) 2018 Bjoern Kerler ... Permission is hereby granted, free of charge\"; README.md, раздел License: \"MIT License\"",
+   "codebases": [
+    {
+     "name": "exploit-me",
+     "path": "",
+     "languages": "C++"
+    }
+   ],
+   "manifests": []
   }
  ]
 }

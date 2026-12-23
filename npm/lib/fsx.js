@@ -1,6 +1,9 @@
 'use strict';
 
 /**
+ * Чтение с различением «нет», «повреждено» и «не прочитано»: от ответа зависят запись, перенос и удаление, поэтому при
+ * отказе чтения стенд останавливается, а не считает файл пропавшим.
+ *
  * Переименование и удаление с повтором. На Windows антивирус и индексатор открывают только что записанные файлы, и
  * rename или rm каталога на несколько секунд даёт EPERM, EACCES или EBUSY. Повтор – только на «занято», с нарастающей
  * паузой до 30 с; прочие ошибки – сразу. На исчерпании – понятное сообщение вместо стека (проверка агентами перед
@@ -9,11 +12,86 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { StandError } = require('./paths');
+const { StandError, readFailure, rightsCommand } = require('./paths');
 const { t } = require('./lang');
 
 const BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const RETRY_MS = 30000;
+
+/** Файл или папка: {state: 'missing' | 'ok' | 'denied', code, uid, stat}. «Нет» – только ENOENT и ENOTDIR. */
+function look(file) {
+  try {
+    const stat = fs.statSync(file);
+    return { state: 'ok', stat, uid: stat.uid, code: '' };
+  } catch (error) {
+    return refused(error, -1);
+  }
+}
+
+function refused(error, uid) {
+  const missing = error.code === 'ENOENT' || error.code === 'ENOTDIR';
+  return { state: missing ? 'missing' : 'denied', code: error.code || String(error), uid };
+}
+
+/** look и содержимое: data – текст, а с encoding: null – байты. */
+function readFile(file, encoding = 'utf8') {
+  const seen = look(file);
+  if (seen.state !== 'ok') return seen;
+  try { return { ...seen, data: fs.readFileSync(file, encoding) }; } catch (error) { return refused(error, seen.uid); }
+}
+
+/** readFile и разбор JSON: data – объект; содержимое не разобрать – state: 'damaged'. */
+function readJsonFile(file) {
+  const got = readFile(file);
+  if (got.state !== 'ok') return got;
+  let data = null;
+  try { data = JSON.parse(got.data); } catch { /* причина: разбор не удался – это и есть «повреждён» */ }
+  return data && typeof data === 'object' ? { ...got, data } : { ...got, state: 'damaged', data: null };
+}
+
+function ownerOf(file) {
+  return look(file).uid; // -1 – закрыта и папка, владелец неизвестен: об отказе говорит само сообщение
+}
+
+/** Отказ: файл или папка не прочитаны. what – начало текста, дальше – что сделать. */
+function unread(file, code, what = t(`Не читается ${file} (${code}): что там записано, не установлено, поэтому стенд остановлен. `, `${file} cannot be read (${code}): what is there is not known, so the stand has stopped. `)) {
+  const uid = ownerOf(file);
+  const command = Boolean(rightsCommand(file, code, uid));
+  return Object.assign(new StandError(what + (readFailure(code) || t(`Верните себе права на служебную папку${command ? ': npx local-triage --doctor покажет команду' : ''}.`,
+    `Restore your permissions on the home folder${command ? ': npx local-triage --doctor shows the command' : ''}.`))), { file, code, uid });
+}
+
+/** Файл или папка есть; не установить – отказ. */
+function present(file) {
+  const seen = look(file);
+  if (seen.state === 'denied') throw unread(file, seen.code);
+  return seen.state === 'ok';
+}
+
+/** Содержимое файла или null – файла нет; не прочитан – отказ. */
+function contentOf(file, encoding = 'utf8') {
+  const got = readFile(file, encoding);
+  if (got.state === 'denied') throw unread(file, got.code);
+  return got.state === 'ok' ? got.data : null;
+}
+
+/** Имена в папке; папки нет (только ENOENT) – пустой список; не прочитана или на её месте файл – отказ. */
+function namesIn(dir) {
+  try { return fs.readdirSync(dir); } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    if (error.code === 'ENOTDIR') throw notFolder(dir);
+    throw unread(dir, error.code || String(error));
+  }
+}
+
+/** Отказ: на месте папки dir или папки выше неё – файл. what – он назван, fix – что с ним сделать. */
+function notFolder(dir) {
+  let at = dir;
+  while (look(at).state === 'missing' && path.dirname(at) !== at) at = path.dirname(at);
+  const what = t(`${at} – файл, а здесь должна быть папка${at === dir ? '' : ` для ${dir}`}`, `${at} is a file, but a folder${at === dir ? '' : ` for ${dir}`} must be here`);
+  const fix = t('Переименуйте этот файл или перенесите его в другое место и запустите стенд снова.', 'Rename this file or move it elsewhere and start the stand again.');
+  return Object.assign(new StandError(`${what}. ${fix}`), { what, fix, file: dir, code: 'ENOTDIR', uid: -1 });
+}
 
 function pause(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -98,7 +176,7 @@ function writeAll(fd, data) {
  */
 function writeSecret(file, data, restrict = () => {}, { exclusive = false } = {}) {
   removeLeftovers(path.dirname(file), path.basename(file), ['tmp']);
-  if (exclusive && fs.existsSync(file)) {
+  if (exclusive && present(file)) {
     const error = new Error(t(`${file} уже есть`, `${file} already exists`));
     error.code = 'EEXIST';
     throw error;
@@ -125,4 +203,4 @@ function writeSecret(file, data, restrict = () => {}, { exclusive = false } = {}
   renameSync(tmp, file);
 }
 
-module.exports = { BUSY, MARK, retrying, renameSync, rmSync, removeLeftovers, writeSecret, writeAll };
+module.exports = { BUSY, MARK, look, readFile, readJsonFile, ownerOf, unread, present, contentOf, namesIn, notFolder, retrying, renameSync, rmSync, removeLeftovers, writeSecret, writeAll };

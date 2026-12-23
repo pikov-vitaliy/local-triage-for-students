@@ -12,6 +12,7 @@ const WINDOWS_KEEP = ['SystemRoot', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'USE
 const POSIX_KEEP = ['PATH', 'HOME', 'USER', 'LANG', 'TZ'];
 const BOTH_KEEP = ['SSL_CERT_FILE', 'SSL_CERT_DIR'];
 const INDEX_VARS = ['UV_INDEX_URL', 'PIP_INDEX_URL'];
+const DEFAULT_INDEX = 'https://pypi.org/simple';
 
 function lookup(env, name, platform) {
   if (platform !== 'win32') return Object.prototype.hasOwnProperty.call(env, name) ? name : undefined;
@@ -64,6 +65,13 @@ function pythonInstallEnv(tmpDir, env = process.env) {
   return { ...out, UV_NATIVE_TLS: '1', TEMP: tmpDir, TMP: tmpDir, TMPDIR: tmpDir };
 }
 
+/** Индекс пакетов Python для установщика (uv или pip): своя переменная, у uv ещё и PIP_INDEX_URL, иначе pypi.org. Одна
+ * функция для установки и для --doctor --network; адрес передаётся установщику ключом. */
+function indexUrl(installer, env) {
+  const own = installer === 'uv' ? env.UV_INDEX_URL || env.PIP_INDEX_URL : env.PIP_INDEX_URL;
+  return own || DEFAULT_INDEX;
+}
+
 /** Окружение приложения: перечень и явные значения стенда (раздел 3.5). */
 function appEnv({ dataDir, tmpDir, codeDir, codeReal = '', libpq, external, build = {}, token, lang = '', env = process.env,
   platform = process.platform }) {
@@ -87,4 +95,4 @@ function appEnv({ dataDir, tmpDir, codeDir, codeReal = '', libpq, external, buil
   };
 }
 
-module.exports = { systemEnv, withoutPg, pgToolEnv, libpqEnv, pythonInstallEnv, appEnv, WINDOWS_KEEP, POSIX_KEEP };
+module.exports = { systemEnv, withoutPg, pgToolEnv, libpqEnv, pythonInstallEnv, indexUrl, DEFAULT_INDEX, appEnv, WINDOWS_KEEP, POSIX_KEEP };

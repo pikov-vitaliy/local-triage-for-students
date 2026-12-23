@@ -274,7 +274,7 @@ def test_count_in_the_selection_list_equals_the_preview_for_a_stale_task(web):  
     with FakeChatApi(models=["flash-model"]) as fake:
         db.update_project(pid, research_provider_id=make_profile(web, fake)["id"])
         html = web.client.get(f"/projects/{pid}/components").text
-        shown = int(re.search(r'<option value="no_defect">без дефекта \((\d+)\)</option>', html).group(1))
+        shown = int(re.search(r'<option value="no_defect">без дефекта \((\d+)\) – задание устарело</option>', html).group(1))
         r = preview(web, pid, "no_defect")
         assert r.status_code == 200, r.headers.get("location")
         assert shown == preview_refs(r.text) == len(refs) - 1, (shown, preview_refs(r.text))

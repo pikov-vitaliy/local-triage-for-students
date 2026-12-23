@@ -133,12 +133,14 @@ def test_mixed_str_and_shared_values_in_one_book(tmp_path):
     assert len(parse_workbook(path).findings) == 8
 
 
+@pytest.mark.timing
 def test_large_shared_strings_table_is_fine(tmp_path):
     started = time.monotonic()
     result = parse_workbook(shared_book(tmp_path, padding=60_000))
     assert len(result.findings) == 8 and time.monotonic() - started < 20
 
 
+@pytest.mark.timing
 def test_full_size_workbook_does_not_hit_the_limits(tmp_path):
     """800 находок SAST и 1000 SCA: по две-три ссылки в строке, все t="s" – бюджеты участков, ячеек и обращений не срабатывают."""
     sca = []

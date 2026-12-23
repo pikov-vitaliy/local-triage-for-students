@@ -76,7 +76,7 @@ CHAT_DEFAULTS = {"response_mode": "json_object", "thinking": "", "effort": "", "
 # (но не меньше DROP_STREAK_PAUSE обрывов) – прогон встаёт на паузу, а не отправляет дальше
 DROP_STREAK_PAUSE = 3
 DROP_SHARE_PAUSE = 0.10
-DROP_PAUSE_NOTE = ("Провайдер обрывает соединения без ответа: {drops} из {done} находок этого прогона ({streak} подряд). "
+DROP_PAUSE_NOTE = i18n.N_("Провайдер обрывает соединения без ответа: {drops} из {done} находок этого прогона ({streak} подряд). "
                    "Прогон на паузе, чтобы не тратить запросы впустую; когда провайдер заработает, нажмите «Продолжить».")
 
 
@@ -170,7 +170,8 @@ def json_overhead(client: Any, fields: Mapping[str, str], required: Any, enums: 
 
 def apply_chat(client: Any, settings: Mapping[str, Any], model: str = "") -> Any:
     """Параметры профиля или снимка – клиенту удалённого API (у клиента Ollama их нет – он не меняется). model – имя
-    модели снимка или профиля: резервный список моделей Messages API при недоступном /models (ADR-0106 п. 7)."""
+    модели снимка или профиля: резервный список моделей Messages API при недоступном /models (ADR-0106 п. 7), и только
+    её сверяют со списком – весь список не нужен."""
     from app.llm_chat import ChatCompletionsClient
     from app.llm_messages import MessagesClient
     if isinstance(client, ChatCompletionsClient):
@@ -186,6 +187,7 @@ def apply_chat(client: Any, settings: Mapping[str, Any], model: str = "") -> Any
         client.thinking = client.effort = ""  # рассуждение протоколу Messages не передаётся (ADR-0106 п. 10)
         if model:
             client.fallback_model = str(model)
+            client.full_list = False
     return client
 
 
@@ -634,8 +636,17 @@ def _with_project_gate(profile_read: Callable[[], Any] | None, pgate: Any) -> Ca
     return both
 
 
-EXTERNAL_MARK_NOTE = ("Прогон на паузе. Поставьте отметку «код не секретный» в параметрах проекта или выберите "
+EXTERNAL_MARK_NOTE = i18n.N_("Прогон на паузе. Поставьте отметку «код не секретный» в параметрах проекта или выберите "
                       "проекту профиль Ollama и нажмите «Продолжить».")
+# отказы допуска для показа на языке интерфейса (run_errors.client_texts); сверяет tests/test_shown_errors.py
+SHOWN_TEXTS = (
+    DROP_PAUSE_NOTE, EXTERNAL_MARK_NOTE,
+    i18n.N_("Протокол сервера модели «{kind}» этой версией не поддерживается: запрос не отправлен."),
+    i18n.N_("Код этого проекта внешнему провайдеру не отправляется: отметки «код не секретный» нет."),
+    i18n.N_("Код проекта из каталога внешнему провайдеру не отправляется: отметка «код не секретный» дана для другой папки "
+            "примеров. Поставьте отметку заново на странице предпросмотра."),
+    i18n.N_("Профиль провайдера модели «{name}» выключен: запрос к модели не отправлен."),
+)
 
 
 def project_gate(project_id: int) -> Any:

@@ -32,6 +32,7 @@ from app.providers import ProfileInvalid, update_profile  # noqa: E402
 from app.triage import PROMPT_VERSION  # noqa: E402
 from fake_ollama import FakeOllama  # noqa: E402
 from run_helpers import run_execution  # noqa: E402
+from speed import within  # noqa: E402  – причина: как у соседей, путь к тестам задан выше
 from test_executors_0912 import MODEL, started  # noqa: E402
 from test_triage import sast, wait_state  # noqa: E402
 
@@ -769,19 +770,20 @@ def test_contains_secret_does_not_join_unrelated_fields_and_fails_closed_when_to
     assert not model_traffic.contains_secret(_layered("ничего", 6), []), "без ключа проверка не нужна"
 
 
+@pytest.mark.timing
 def test_contains_secret_is_cheap_on_large_bodies():
-    import time as _time
     key = "demoKey123abcXYZ789"
-    started = _time.perf_counter()
-    for body in (b"\n" * (1 << 20), json.dumps({"message": {"content": "строка\n" * 150_000}}).encode(),
-                 ("\\u0041" * 200_000).encode()):
-        assert not model_traffic.contains_secret(body, [key])
-    # раскрытие, которое снимает по слою и почти не укорачивает текст, и тысячи мелких разборов – упираются в бюджет
-    # работы: ключ считается видимым (тело не сохраняется), без долгой работы и без удержания промежуточных строк
-    chain = "\\u005c" + "u005c" * 33 + "x" * (1 << 20)
-    assert model_traffic.contains_secret(chain, [key])
-    assert model_traffic.contains_secret("[" + ",".join(['"[]"'] * 209_715) + "]", [key])
-    assert _time.perf_counter() - started < 5, "мегабайтные тела – в пределах бюджета работы"
+
+    def check():
+        for body in (b"\n" * (1 << 20), json.dumps({"message": {"content": "строка\n" * 150_000}}).encode(),
+                     ("\\u0041" * 200_000).encode()):
+            assert not model_traffic.contains_secret(body, [key])
+        # раскрытие, которое снимает по слою и почти не укорачивает текст, и тысячи мелких разборов – упираются в бюджет
+        # работы: ключ считается видимым (тело не сохраняется), без долгой работы и без удержания промежуточных строк
+        chain = "\\u005c" + "u005c" * 33 + "x" * (1 << 20)
+        assert model_traffic.contains_secret(chain, [key])
+        assert model_traffic.contains_secret("[" + ",".join(['"[]"'] * 209_715) + "]", [key])
+    within(5, check)  # мегабайтные тела – в пределах бюджета работы
 
 
 def test_connect_and_tls_set_the_short_send_timeout(monkeypatch):
@@ -1011,15 +1013,13 @@ def test_lone_surrogate_in_answer_breaks_neither_exchange_nor_journal(tmp_path: 
         fake.close()
 
 
+@pytest.mark.timing
 def test_cleaning_a_large_body_has_one_budget(tmp_path: Path):
     """Тело из тысяч мелких строк JSON: очистка для журнала и для ответа приложению – с общим бюджетом на тело, не
     по бюджету на каждую строку; оставшиеся после исчерпания строки скрываются без разбора."""
-    import time as _time
     key = "demoKey123abcXYZ789"
     body = ("[" + ",".join(['"[]"'] * 209_715) + "]").encode()
-    started = _time.perf_counter()
-    cleaned = model_traffic.clean_value(json.loads(body), [key])
-    assert _time.perf_counter() - started < 5
+    cleaned = within(5, lambda: model_traffic.clean_value(json.loads(body), [key]))
     assert model_traffic.HIDDEN_TEXT in cleaned
     assert model_traffic.clean_value(["[]", "ok"], [key]) == ["[]", "ok"], "малое тело – без скрытия"
 

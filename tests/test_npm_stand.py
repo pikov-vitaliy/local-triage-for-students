@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -19,7 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import build_info as build_module
-from app import hub_ops, metrics
+from app import examples, hub_ops, metrics
 from app.config import ConfigError, Settings, stand_mode
 from app.db import HUB_DISABLED_TEXT, Database, HubDisabledInStand
 from app.main import create_app
@@ -40,13 +41,15 @@ def stand(tmp_path: Path, monkeypatch):
     """Приложение в режиме учебного стенда – как его запускает обёртка npm."""
     monkeypatch.setenv("TRIAGE_STAND", "npm")  # тексты модулей без доступа к настройкам (замок, шаблоны)
     monkeypatch.setattr(metrics, "gpu_stats", lambda: dict(GPU))
+    fetches: list[tuple] = []  # при запуске стенд скачивает примеры в фоне: здесь вызов только записывается
+    monkeypatch.setattr(examples, "fetch_all_background", lambda *args: fetches.append(args))
     fake = FakeOllama(loaded=["qwen2.5-coder:14b"])
     write_repos(tmp_path / "repos")
     settings = Settings(data_dir=tmp_path / "data", repos_root=tmp_path / "repos", ollama_url=fake.url,
                         max_upload_mb=1, team_name="Тестовая команда", osv_url="", stand="npm", stand_token=TOKEN)
     app = create_app(settings)
     with TestClient(app, base_url=BASE) as client:
-        yield SimpleNamespace(client=client, app=app, settings=settings, tmp=tmp_path)
+        yield SimpleNamespace(client=client, app=app, settings=settings, tmp=tmp_path, fetches=fetches)
     fake.close()
 
 
@@ -87,6 +90,14 @@ def test_healthz_reports_stand(stand, monkeypatch, flag: str, external: bool):
     monkeypatch.setenv("LLM_EXTERNAL", flag)
     body = stand.client.get("/healthz").json()
     assert body["status"] == "ok" and body["stand"] == {"token": TOKEN, "external": external}
+
+
+def test_stand_start_asks_for_examples_and_tests_stay_offline(stand):
+    """Запуск стенда вызывает фоновое скачивание один раз, и фикстура перехватывает именно этот вызов: поток скачивания не
+    начат, папка примеров пуста."""
+    assert stand.fetches == [(stand.settings.repos_root, stand.settings.tmp_dir)]
+    assert "examples-fetch" not in [thread.name for thread in threading.enumerate()]
+    assert list(examples.examples_root(stand.settings.repos_root).iterdir()) == []
 
 
 def test_healthz_without_stand_is_unchanged(web):
@@ -313,6 +324,16 @@ def serve_env(tmp_path: Path, extra: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def repos_without_examples(tmp_path: Path) -> None:
+    """Папка кода, где на месте папки примеров лежит файл. Подменить функцию в отдельном процессе нельзя, а так фоновое
+    скачивание не начинается: приложение пишет EXAMPLES_OFF в журнал и работает дальше."""
+    (tmp_path / "repos").mkdir()
+    examples.examples_root(tmp_path / "repos").write_text("", encoding="utf-8")
+
+
+EXAMPLES_OFF = "фоновое скачивание примеров не запущено"
+
+
 def serve_command(port: int) -> list[str]:
     return [sys.executable, "-E", "-s", "-X", "utf8", "-m", "app.serve", "--host", "127.0.0.1", "--port", str(port)]
 
@@ -331,7 +352,7 @@ def test_serve_exits_75_when_data_folder_is_busy(tmp_path: Path):
 def test_serve_exits_76_when_port_is_taken(tmp_path: Path):
     """Порт слушает другая программа: приложение запускается, порт не перехватывается, код 76 – держатель возьмёт
     следующий; замок папки данных отпущен."""
-    (tmp_path / "repos").mkdir()
+    repos_without_examples(tmp_path)
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))
         taken.listen(1)
@@ -340,12 +361,13 @@ def test_serve_exits_76_when_port_is_taken(tmp_path: Path):
         proc = subprocess.run(serve_command(port), cwd=ROOT, env=env, stdin=subprocess.PIPE, capture_output=True,
                               timeout=120)
     assert proc.returncode == 76, proc.stderr.decode("utf-8", "replace")[-3000:]
+    assert EXAMPLES_OFF in proc.stderr.decode("utf-8", "replace")
     assert not (tmp_path / "data" / "telemetry" / "instance.lock").exists()
 
 
 def test_serve_stops_gracefully_when_stdin_closes(tmp_path: Path):
     """Держатель закрывает stdin – сервер останавливается штатно: код 0, замок папки данных отпущен."""
-    (tmp_path / "repos").mkdir()
+    repos_without_examples(tmp_path)
     port = free_port()
     log_path = tmp_path / "serve.log"
     env = serve_env(tmp_path, libpq_env(tmp_path / "serve" / "triage.db"))
@@ -371,4 +393,5 @@ def test_serve_stops_gracefully_when_stdin_closes(tmp_path: Path):
                 proc.kill()
                 proc.wait(timeout=10)
     assert code == 0, log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
+    assert EXAMPLES_OFF in log_path.read_text(encoding="utf-8", errors="replace")
     assert not (tmp_path / "data" / "telemetry" / "instance.lock").exists()

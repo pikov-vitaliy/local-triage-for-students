@@ -408,8 +408,10 @@ def test_footer_names_the_internet_when_an_external_profile_is_on(web, monkeypat
     pid = db.create_provider({"name": "Внешний", "kind": "chat_completions", "base_url": "https://api.example.test",
                               "trust": "external"})["id"]
     page = web.client.get("/settings").text
-    assert "внешних запросов интерфейс не делает" not in page
+    assert "внешних запросов интерфейс не делает" not in page and "профиля проекта: " not in page  # вопрос – профилю разбора
     assert "внешнему провайдеру через интернет" in page and "код не секретный" in page
     with db._tx() as c:
         c.execute("UPDATE llm_providers SET enabled = 0 WHERE id = ?", (pid,))
-    assert "Код находок не покидает компьютер" in web.client.get("/settings").text
+    page = web.client.get("/settings").text
+    assert "Код находок не покидает компьютер" in page
+    assert "внешних запросов интерфейс не делает" not in page  # OSV и скачивание примеров – тоже запросы в интернет

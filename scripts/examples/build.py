@@ -3,7 +3,8 @@
 Шаги для каждого примера каталога examples/catalog/sources.json:
   fetch    – архив по коммиту с codeload.github.com в кэш вне репозитория, распаковка без корня, хеш дерева;
   sast     – собственные учебные правила Semgrep CE (examples/rules), Bandit (Python), gosec (Go) в контейнерах,
-             код подключается только для чтения; сырые отчёты – в кэше (в них строки кода, в git не идут);
+             код подключается только для чтения; сырые отчёты – в кэше (в них строки кода, в git не идут). Правила C и C++
+             сначала проверяются на своих образцах (c.c, cpp.cpp); неразобранный файл останавливает шаг;
   sca      – снимки разрешения зависимостей и OSV-Scanner с лицензиями; сырые отчёты – в кэше;
   inputs   – входы без кода в examples/catalog/<id>/inputs (sast.json, sca.json, licenses.json);
   export   – выгрузка формата Hub examples/catalog/<id>/export.xlsx из входов, без кода; catalog.json.
@@ -15,6 +16,7 @@ fetch, sca и sast (у примеров на Python Bandit ставится в �
 from __future__ import annotations
 
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -23,10 +25,13 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import unicodedata
 import urllib.request
 from collections import Counter
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -40,7 +45,9 @@ import sca_step  # noqa: E402
 from make_hub_from_sast import ECOSYSTEM_TYPE, HEADERS, MITRE, language_of  # noqa: E402
 from osv_sca_csv import cvss_score, fixed_version  # noqa: E402
 
+dump, export_step = catalog_step.dump, catalog_step.export_step
 CATALOG = ROOT / "examples" / "catalog"
+RULES = ROOT / "examples" / "rules"
 SOURCES = CATALOG / "sources.json"
 
 
@@ -116,7 +123,7 @@ def fetch(src: dict) -> dict:
         raise SystemExit(f"{src['id']}: файлов {files}, байт {total} – больше пределов загрузчика стенда")
     saved = tree_info_file(src)
     if saved.is_file():  # кэш распакованного дерева – тот же, что закреплён во входах каталога для этого коммита
-        known = json.loads(saved.read_text(encoding="utf-8"))
+        known = export_step.read_json(saved)
         if known.get("commit") == src["commit"] and known.get("tree_sha256") != digest:
             raise SystemExit(f"{src['id']}: дерево в кэше {target} не совпадает с закреплённым – удалите кэш дерева")
     tar_bytes = 0
@@ -171,15 +178,35 @@ def reports_dir(src: dict) -> Path:
     return cache_root() / "reports" / f"{src['id']}-{src['commit']}"
 
 
+def analyzers(cb: dict) -> dict:
+    """Чем разбирается кодовая база – единственный разбор её строки языков: названия целиком, через запятую, косую черту
+    или в скобках («C, Go (API)»)."""
+    langs = {lang.strip().lower() for lang in re.split(r"[,/()]", cb["languages"])}
+    return {"rules": sorted({file for lang in langs for file in RULES_BY_LANGUAGE.get(lang, [])}),
+            "bandit": "python" in langs, "gosec": "go" in langs}
+
+
+def tool_versions(src: dict) -> dict[str, str]:
+    """Закреплённые версии анализаторов, которые нужны примеру."""
+    used = [analyzers(cb) for cb in src["codebases"]]
+    versions = {"semgrep": ("rules", SEMGREP_IMAGE), "bandit": ("bandit", BANDIT), "gosec": ("gosec", GOSEC_IMAGE)}
+    return {tool: version for tool, (key, version) in versions.items() if any(cb[key] for cb in used)}
+
+
+def made_by(src: dict) -> dict:
+    """Чем должны быть получены отчёты SAST примера; sast сохраняет это рядом с отчётами, inputs сверяет. Правила – по
+    SHA-256 содержимого с концами строк LF: у рабочей копии с CRLF он тот же."""
+    return {"tools": tool_versions(src),
+            "rules": {name: hashlib.sha256((RULES / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+                      for name in rule_files(src)},
+            "codebases": {cb["name"]: {"path": cb["path"].strip("/"), **analyzers(cb)} for cb in src["codebases"]}}
+
+
 def required_reports(src: dict) -> list[str]:
     """Отчёты, без которых входы SAST неполны: Semgrep (если есть правила языка), Bandit (Python), gosec (Go)."""
-    names = ["semgrep.json"] if rule_files(src) else []
-    langs = " ".join(cb["languages"].lower() for cb in src["codebases"])
-    if "python" in langs:
-        names.append("bandit.json")
-    names += [f"gosec-{cb['name']}.json" for cb in src["codebases"]
-              if "go" in cb["languages"].lower().split(", ") or cb["languages"].lower().startswith("go")]
-    return names
+    tools = tool_versions(src)
+    return [f"{tool}.json" for tool in ("semgrep", "bandit") if tool in tools] + [
+        f"gosec-{cb['name']}.json" for cb in src["codebases"] if analyzers(cb)["gosec"]]
 
 
 def tree_info_file(src: dict) -> Path:
@@ -190,10 +217,17 @@ def tree_info_file(src: dict) -> Path:
 SEMGREP_IMAGE = "semgrep/semgrep:1.181.1"
 GOSEC_IMAGE = "securego/gosec:2.22.10"
 BANDIT_IMAGE = "python:3.12-slim"
+BANDIT = "bandit==1.8.6"
 EXCLUDES = ["node_modules", "vendor", "*.min.js", "frontend/src/assets", "data/static/codefixes", "test", "tests", "spec", "e2e", "cypress",
             "migrations", "dist", "build", ".github"]
-RULES_BY_LANGUAGE = {"javascript": "javascript.yml", "typescript": "javascript.yml", "python": "python.yml",
-                     "java": "java.yml", "php": "php.yml", "ruby": "ruby.yml", "go": "go.yml", "csharp": "csharp.yml"}
+# название языка из sources.json – целиком, без учёта регистра: «C» – не начало «C#», «Java» – не начало «JavaScript»
+RULES_BY_LANGUAGE = {"javascript": ["javascript.yml"], "typescript": ["javascript.yml"], "python": ["python.yml"],
+                     "java": ["java.yml"], "php": ["php.yml"], "ruby": ["ruby.yml"], "go": ["go.yml"],
+                     "c#": ["csharp.yml"], "csharp": ["csharp.yml"], "c": ["c.yml"], "c++": ["c.yml", "cpp.yml"],
+                     "cpp": ["c.yml", "cpp.yml"]}
+MADE_BY = "made-by.json"  # в папке отчётов: чем они получены
+REPLACING = "replacing"  # метка в папке отчётов: замена набора не закончена
+RULE_SAMPLES = {"c.yml": "c.c", "cpp.yml": "cpp.cpp"}  # строки, где правило обязано сработать (ruleid) и промолчать (ok)
 
 
 def _docker(args: list[str], timeout: int = 1800) -> subprocess.CompletedProcess:
@@ -201,80 +235,152 @@ def _docker(args: list[str], timeout: int = 1800) -> subprocess.CompletedProcess
 
 
 def rule_files(src: dict) -> list[str]:
-    langs = {lang.strip().lower() for cb in src["codebases"] for lang in re.split(r"[,/()]", cb["languages"]) if lang.strip()}
-    found = set()
-    for lang in langs:
-        for key, file in RULES_BY_LANGUAGE.items():
-            if lang.startswith(key) or (key == "csharp" and lang.startswith("c#")):
-                found.add(file)
-    return sorted(f for f in found if (ROOT / "examples" / "rules" / f).exists())
+    return sorted({file for cb in src["codebases"] for file in analyzers(cb)["rules"]})
+
+
+def check_rules(configs: list[str]) -> None:
+    """Правила с образцами (examples/rules/c.c, cpp.cpp) – на закреплённой версии Semgrep до анализа исходников: правило,
+    которое перестало находить свои строки или сработало на лишней, останавливает сборку."""
+    sampled = [c for c in configs if c in RULE_SAMPLES]
+    if not sampled:
+        return
+    run = _docker(["-v", f"{RULES}:/rules:ro", SEMGREP_IMAGE, "semgrep", "scan", "--metrics=off",
+                   "--disable-version-check", "--test", "--json", "/rules"])
+    data = _parsed(run, "Semgrep, образцы правил", ok_codes=(0, 1))  # 1 – расхождение: оно названо ниже по отчёту
+    if data.get("config_with_errors"):
+        raise SystemExit(f"Semgrep, образцы правил: ошибка в правилах {data['config_with_errors']}"[:500])
+    for config in sampled:
+        rules = yaml.safe_load((RULES / config).read_text(encoding="utf-8"))["rules"]
+        checks = ((data.get("results") or {}).get(f"/rules/{config}") or {}).get("checks") or {}
+        for rule in (r["id"] for r in rules):
+            check = checks.get(rule)
+            if check is None:
+                raise SystemExit(f"Semgrep: правило {rule} не проверено на образцах {RULE_SAMPLES[config]}")
+            if check.get("passed") is not True or check.get("errors"):
+                lines = "; ".join(f"{Path(f).name}: ожидались строки {_numbers(m.get('expected_lines'))}, найдены "
+                                  f"{_numbers(m.get('reported_lines'))}" for f, m in (check.get("matches") or {}).items())
+                raise SystemExit(f"Semgrep: правило {rule} расходится с образцами – {lines or check.get('errors')}")
+    if run.returncode != 0:
+        raise SystemExit(f"Semgrep, образцы правил: код выхода {run.returncode}, расхождение не названо")
+
+
+def _numbers(lines: list | None) -> str:
+    return ", ".join(str(n) for n in lines or []) or "–"
 
 
 def sast(src: dict) -> dict:
-    """Учебные правила Semgrep CE по языкам примера, Bandit для Python, gosec для Go; отчёты – в кэше."""
+    """Учебные правила Semgrep CE по языкам примера, Bandit для Python, gosec для Go; отчёты – в кэше. Прежние отчёты
+    заменяются набором, когда все анализаторы отработали; места, разобранные частично, – в partial."""
     tree = tree_dir(src)
     out = reports_dir(src)
     out.mkdir(parents=True, exist_ok=True)
-    summary = {}
+    summary: dict = {}
+    reports: dict[str, bytes] = {}
+    partial: list[str] = []
     configs = rule_files(src)
+    origin = made_by(src)  # до анализа: правило, изменённое во время него, – это уже другой набор
+    if not required_reports(src):  # иначе непроверенный пример выглядел бы как пример без находок
+        raise SystemExit(f"{src['id']}: для языков примера нет ни правил, ни анализатора")
     if configs:
-        args = ["-v", f"{tree}:/src:ro", "-v", f"{ROOT / 'examples' / 'rules'}:/rules:ro", SEMGREP_IMAGE, "semgrep", "scan",
+        check_rules(configs)
+        args = ["-v", f"{tree}:/src:ro", "-v", f"{RULES}:/rules:ro", SEMGREP_IMAGE, "semgrep", "scan",
                 "--metrics=off", "--disable-version-check", "--json", "--quiet", "--timeout", "30"]
         for c in configs:
             args += ["--config", f"/rules/{c}"]
         for e in EXCLUDES:
             args += ["--exclude", e]
         run = _docker(args + ["/src"])
-        data = _report(run, "Semgrep", "results", ok_codes=(0, 1))
-        (out / "semgrep.json").write_bytes(run.stdout)
-        summary["semgrep"] = dict(Counter(r["check_id"].rsplit(".", 1)[-1] for r in data.get("results", [])))
-        summary["semgrep_errors"] = [str(e.get("message"))[:200] for e in data.get("errors", [])][:3]
-    langs = " ".join(cb["languages"].lower() for cb in src["codebases"])
-    if "python" in langs:
+        data = _report(run, "Semgrep", (0, 1), partial)
+        reports["semgrep.json"] = run.stdout
+        summary["semgrep"] = dict(Counter(r["check_id"].rsplit(".", 1)[-1] for r in data["results"]))
+    if "bandit" in origin["tools"]:
         run = _docker(["-v", f"{tree}:/src:ro", BANDIT_IMAGE, "sh", "-c",
-                       "pip install -q bandit==1.8.6 >/dev/null 2>&1 && bandit -q -r /src -f json -x "
+                       f"pip install -q {BANDIT} >/dev/null 2>&1 && bandit -q -r /src -f json -x "
                        "/src/tests,/src/test,/src/node_modules,/src/migrations"])
-        data = _report(run, "Bandit", "results", ok_codes=(0, 1))
-        (out / "bandit.json").write_bytes(run.stdout)
-        summary["bandit"] = dict(Counter(r["test_id"] for r in data.get("results", [])))
-    if " go" in f" {langs}":
-        for cb in src["codebases"]:
-            if "go" not in cb["languages"].lower().split(", ") and not cb["languages"].lower().startswith("go"):
-                continue
-            mount = tree / cb["path"] if cb["path"] else tree
-            run = _docker(["-v", f"{mount}:/src:ro", "-w", "/src", GOSEC_IMAGE, "-fmt", "json", "-quiet", "-no-fail", "./..."])
-            name = f"gosec-{cb['name']}.json"
-            data = _report(run, "gosec", "Issues", ok_codes=(0,))
-            (out / name).write_bytes(run.stdout)
-            summary[name] = dict(Counter(i["rule_id"] for i in data.get("Issues") or []))
+        data = _report(run, "Bandit", (0, 1), partial)
+        reports["bandit.json"] = run.stdout
+        summary["bandit"] = dict(Counter(r["test_id"] for r in data["results"]))
+    for cb in src["codebases"]:
+        if not analyzers(cb)["gosec"]:
+            continue
+        mount = tree / cb["path"] if cb["path"] else tree
+        # без -quiet: с ним у проекта без находок вывод пустой, и чистый проект не отличить от неразобранного
+        run = _docker(["-v", f"{mount}:/src:ro", "-w", "/src", GOSEC_IMAGE, "-fmt", "json", "-no-fail", "./..."])
+        name = f"gosec-{cb['name']}.json"
+        data = _report(run, "gosec", (0,), partial)
+        reports[name] = run.stdout
+        summary[name] = dict(Counter(i["rule_id"] for i in data["Issues"]))
+    _replace_reports(out, reports | {MADE_BY: json.dumps(origin, ensure_ascii=False, indent=1).encode("utf-8")})
+    if partial:
+        summary["partial"] = partial
     return summary
 
 
-def _report(run: subprocess.CompletedProcess, tool: str, key: str, ok_codes: tuple[int, ...]) -> dict:
-    """Отчёт анализатора только при штатном завершении и с ожидаемой структурой; иначе сборка останавливается, а
-    прежний отчёт и входы каталога не заменяются (ревью сборки Б, круг 2)."""
+def _replace_reports(out: Path, reports: dict[str, bytes]) -> None:
+    """Набор отчётов меняется целиком: сначала записаны все временные файлы, потом замены, потом удаляются отчёты SAST,
+    которых в новом наборе нет (анализатор больше не нужен). На время замен и удаления стоит метка REPLACING; если
+    они оборвались (в том числе вместе с процессом), она остаётся, и шаг inputs такой набор не читает."""
+    parts = {name: out / (name + ".part") for name in reports}
+    try:
+        for name, body in reports.items():
+            parts[name].write_bytes(body)
+        (out / REPLACING).write_bytes(b"")
+        for name, part in parts.items():
+            part.replace(out / name)
+        for old in export_step.report_files(out):
+            if old.name not in reports:
+                old.unlink()
+        (out / REPLACING).unlink()
+    finally:
+        for part in parts.values():
+            part.unlink(missing_ok=True)
+
+
+def _parsed(run: subprocess.CompletedProcess, tool: str, ok_codes: tuple[int, ...]) -> dict:
     if run.returncode not in ok_codes:
         raise SystemExit(f"{tool}: код выхода {run.returncode}: " + run.stderr.decode("utf-8", "replace")[-300:])
     try:
         data = json.loads(run.stdout.decode("utf-8"))
     except ValueError:
         raise SystemExit(f"{tool}: отчёт не JSON: " + run.stderr.decode("utf-8", "replace")[-300:]) from None
-    if not isinstance(data, dict) or key not in data:
-        raise SystemExit(f"{tool}: в отчёте нет раздела {key}")
+    if not isinstance(data, dict):
+        raise SystemExit(f"{tool}: отчёт – не объект JSON")
+    return data
+
+
+def _report(run: subprocess.CompletedProcess, tool: str, ok_codes: tuple[int, ...], partial: list[str]) -> dict:
+    """Отчёт анализатора только при штатном завершении, с ожидаемой структурой и без неразобранных файлов; иначе сборка
+    останавливается, а прежний отчёт и входы каталога не заменяются (ревью сборки Б, круг 2). Частично разобранные файлы
+    – не отказ: они добавляются в partial."""
+    if run.returncode not in ok_codes:
+        raise SystemExit(f"{tool}: код выхода {run.returncode}: " + run.stderr.decode("utf-8", "replace")[-300:])
+    try:
+        data, incomplete = export_step.report_data(run.stdout, tool)
+    except export_step.ReportError as e:
+        raise SystemExit(f"{tool}: {e}; прежний отчёт не заменён. " + run.stderr.decode("utf-8", "replace")[-300:]) from None
+    partial += [f"{tool}: {line}" for line in incomplete]
     return data
 
 
 def sca(src: dict, build_date: str) -> dict:
-    """Снимки по перечню манифестов и OSV-Scanner; сырой вывод – в кэше, снимки – во входы каталога."""
+    """Снимки по перечню манифестов и OSV-Scanner; сырой вывод – в кэше, снимки – во входы каталога. Новые снимки собираются
+    во временной папке: отказ на любом манифесте оставляет прежние входы целиком."""
+    with tempfile.TemporaryDirectory() as staged:
+        return _sca(src, build_date, Path(staged) / "lock")
+
+
+def _sca(src: dict, build_date: str, lock_root: Path) -> dict:
     tree = tree_dir(src)
     out = reports_dir(src)
     out.mkdir(parents=True, exist_ok=True)
-    lock_root = CATALOG / src["id"] / "inputs" / "lock"
     summary, entries, licenses, excluded, excluded_modules = {}, [], [], [], []
+    absent = [m["path"] for m in src["manifests"] if not (tree / m["path"]).is_file()]
+    if absent:  # иначе неудача разрешения зависимостей записалась бы причиной исключения манифеста
+        raise SystemExit(f"{src['id']}: манифестов нет в дереве {tree}: {', '.join(absent)} – сначала шаг fetch")
     for m in src["manifests"]:
         snap, reason = sca_step.make_snapshot(tree, m, lock_root / sca_step.slug(m["path"]), build_date)
         if snap is None:
-            shutil.rmtree(lock_root / sca_step.slug(m["path"]), ignore_errors=True)  # снимок прежней ревизии не остаётся
+            shutil.rmtree(lock_root / sca_step.slug(m["path"]), ignore_errors=True)  # папка без снимка во входы не идёт
             excluded.append({"manifest": m["path"], "codebase": m["codebase"], "reason": reason})
             summary[m["path"]] = "исключён: " + reason[:120]
             continue
@@ -294,11 +400,16 @@ def sca(src: dict, build_date: str) -> dict:
         summary[m["path"]] = f"уязвимостей {len(rows)}, лицензий вне перечня {len(lic)}"
     inputs = CATALOG / src["id"] / "inputs"
     inputs.mkdir(parents=True, exist_ok=True)
+    (inputs / "sca.json").unlink(missing_ok=True)  # появится последним: замена оборвётся – export откажет, а не соберёт смесь
+    if (inputs / "lock").exists():
+        shutil.rmtree(inputs / "lock")
+    if lock_root.exists():
+        shutil.copytree(lock_root, inputs / "lock")
+    dump(inputs / "licenses.json", {"build_date": build_date, "commit": src["commit"], "tool": sca_step.OSV_IMAGE,
+                                    "allowed": sca_step.ALLOWED_LICENSES, "entries": licenses})
     dump(inputs / "sca.json", {"build_date": build_date, "osv_date": __import__("datetime").date.today().isoformat(),
                                "commit": src["commit"], "tool": sca_step.OSV_IMAGE, "entries": entries,
                                "excluded_manifests": excluded, "excluded_modules": excluded_modules})
-    dump(inputs / "licenses.json", {"build_date": build_date, "commit": src["commit"], "tool": sca_step.OSV_IMAGE,
-                                    "allowed": sca_step.ALLOWED_LICENSES, "entries": licenses})
     return summary
 
 
@@ -346,8 +457,15 @@ def recover_publish() -> None:
         return
     try:
         finals = json.loads(journal.read_text(encoding="utf-8"))
+        if not isinstance(finals, list) or not finals:
+            raise ValueError("журнал – не перечень файлов")
     except ValueError:
-        finals = []
+        if copies := sorted(CATALOG.rglob("*.bak")):
+            raise SystemExit(f"журнал {journal} не читается, а копии прежнего комплекта есть ({len(copies)}): верните "
+                             "examples/catalog из git, удалите журнал и файлы .bak") from None
+        journal.unlink()
+        print("журнал публикации не читался, копий нет: каталог не менялся")
+        return
     for final in finals:
         bak = Path(final).with_name(Path(final).name + ".bak")
         if bak.is_file():
@@ -366,8 +484,11 @@ def catalog_texts(records: list[dict], build_date: str, full: bool) -> tuple[str
             "sca_inputs": [], "excluded_manifests": [], "export": None, "expected_missing": []}
     # адресный экспорт обновляет только свои записи; полная пересборка – только примеры из sources.json
     previous = {}
-    if not full and (CATALOG / "catalog.json").is_file():
-        previous = {r["id"]: r for r in json.loads((CATALOG / "catalog.json").read_text(encoding="utf-8"))["examples"]
+    if not full:
+        if not (CATALOG / "catalog.json").is_file():
+            raise SystemExit("catalog.json нет: адресный экспорт оставил бы в каталоге только выбранные примеры – "
+                             "выполните export без списка")
+        previous = {r["id"]: r for r in export_step.read_json(CATALOG / "catalog.json")["examples"]
                     if r.get("source")}
     previous.update({r["id"]: r for r in records})
     records = sorted(previous.values(), key=lambda r: r["number"])
@@ -388,7 +509,7 @@ OSV_SOURCES = {
 
 
 def _osv_prefixes(example_id: str) -> list[str]:
-    doc = json.loads((CATALOG / example_id / "inputs" / "sca.json").read_text(encoding="utf-8"))
+    doc = export_step.read_json(CATALOG / example_id / "inputs" / "sca.json")
     return sorted({str(e["osv_id"]).split("-")[0] for e in doc["entries"]})
 
 
@@ -452,12 +573,6 @@ def notice(records: list[dict], build_date: str) -> str:
     return "\n".join(lines)
 
 
-def dump(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8",
-                    newline="\n")
-
-
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
@@ -467,24 +582,40 @@ def main(argv: list[str]) -> int:
     build_date = json.loads(SOURCES.read_text(encoding="utf-8"))["build_date"]
     records: list[dict] = []
     selected = [s for s in sources() if not ids or s["id"] in ids]
+    if unknown := sorted(ids - {s["id"] for s in selected}):
+        print(f"нет в sources.json: {', '.join(unknown)}")
+        return 2
     state_file = cache_root() / "state.json"
     state = {}
     if step != "export" and state_file.exists():  # экспорт – только из входов каталога, без кэша сборки
-        state = json.loads(state_file.read_text(encoding="utf-8"))
+        state = export_step.read_json(state_file)
     for src in selected:
         if step == "fetch":
             info = fetch(src)
             state.setdefault(src["id"], {})["tree"] = info
             print(f"{src['id']}: файлов {info['files']}, {info['unpacked_bytes'] // 1024} КБ, дерево {info['tree_sha256'][:12]}")
         elif step == "inputs":
+            if (reports_dir(src) / REPLACING).exists():
+                raise SystemExit(f"{src['id']}: отчёты заменены не полностью, в кэше смесь двух запусков – повторите шаг "
+                                 "sast; входы не заменены")
+            if not required_reports(src):
+                raise SystemExit(f"{src['id']}: для языков примера нет ни правил, ни анализатора")
             missing = [n for n in required_reports(src) if not (reports_dir(src) / n).is_file()]
             if missing:
                 raise SystemExit(f"{src['id']}: нет отчётов {', '.join(missing)} – сначала шаг sast; входы не заменены")
+            extra = [p.name for p in export_step.report_files(reports_dir(src)) if p.name not in required_reports(src)]
+            if extra:
+                raise SystemExit(f"{src['id']}: отчёты {', '.join(extra)} – прежнего состава кодовых баз: повторите шаг "
+                                 "sast; входы не заменены")
+            origin = reports_dir(src) / MADE_BY
+            if not origin.is_file() or export_step.read_json(origin) != made_by(src):
+                raise SystemExit(f"{src['id']}: отчёты получены другим набором правил, анализаторов или кодовых баз, либо "
+                                 f"сведений об этом ({MADE_BY}) нет: повторите шаг sast; входы не заменены")
             n = catalog_step.write_sast_inputs(src, CATALOG, tree_dir(src), reports_dir(src),
                                                build_date, TOOLS)
             print(f"{src['id']}: входы SAST – {n} находок")
         elif step == "export":
-            tree = json.loads(tree_info_file(src).read_text(encoding="utf-8"))
+            tree = export_step.read_json(tree_info_file(src))
             if tree.get("commit") != src["commit"]:
                 raise SystemExit(f"{src['id']}: входы дерева – другого коммита: сначала fetch, sca, inputs")
             src["tree"] = {k: v for k, v in tree.items() if k != "commit"}
@@ -500,16 +631,18 @@ def main(argv: list[str]) -> int:
         elif step == "sast":
             info = sast(src)
             state.setdefault(src["id"], {})["sast"] = info
-            total = sum(sum(v.values()) for k, v in info.items() if isinstance(v, dict) and "ошибка" not in v)
-            print(f"{src['id']}: находок {total} – {json.dumps(info, ensure_ascii=False)[:600]}")
+            found = {k: v for k, v in info.items() if k != "partial"}
+            total = sum(sum(v.values()) for v in found.values())
+            print(f"{src['id']}: находок {total} – {json.dumps(found, ensure_ascii=False)[:600]}")
+            for line in info.get("partial", []):
+                print(f"  разобрано не полностью – {line}")
         else:
             print(f"неизвестный шаг {step}")
             return 2
     if step == "export":
         publish(records, build_date, full=not ids)
     if step != "export":
-        state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        dump(state_file, state)
     return 0
 
 

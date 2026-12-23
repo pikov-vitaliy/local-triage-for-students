@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 
 import export_step
@@ -25,6 +26,11 @@ DESCRIPTIONS = {
     "vulnerablelightapp": ("Небольшое уязвимое приложение на C# (.NET): пути, XXE, десериализация, SSRF.",
                            "начальный"),
     "crapi": ("Уязвимое API автосервиса OWASP из нескольких сервисов (Java, Go, Python, TypeScript).", "продвинутый"),
+    "vulnserver": ("Небольшой сетевой сервер на C для Windows с намеренными переполнениями буфера. Сторонних компонентов "
+                   "нет: списки SCA и лицензий пустые.", "начальный"),
+    "exploit-me": ("Учебная программа на C++ для Linux на ARM, один уровень – одна ошибка: переполнения, строка "
+                   "формата, внедрение команд, работа с памятью. Сторонних компонентов нет: списки SCA и лицензий пустые.",
+                   "средний"),
 }
 FOUND_BY = {"semgrep": "semgrep", "bandit": "bandit", "gosec": "gosec"}
 
@@ -59,9 +65,18 @@ def write_sast_inputs(src: dict, catalog: Path, tree: Path, reports: Path, build
                if not ((tree / paths[e["codebase"]] if paths[e["codebase"]] else tree) / e["file"]).is_file()]
     if missing:
         raise RuntimeError(f"{src['id']}: файлов SAST нет в дереве: {missing[:5]}")
-    export_step_dump(catalog / src["id"] / "inputs" / "sast.json",
-                     {"build_date": build_date, "commit": src["commit"], "tools": tools, "entries": sast,
-                      "dropped": sast_dropped})
+    lengths: dict[Path, int] = {}
+    outside = []
+    for e in sast:
+        path = (tree / paths[e["codebase"]] if paths[e["codebase"]] else tree) / e["file"]
+        if path not in lengths:
+            lengths[path] = len(path.read_bytes().splitlines())
+        if not 1 <= e["line"] <= lengths[path]:
+            outside.append(f"{e['codebase']}:{e['file']}:{e['line']} – в файле строк: {lengths[path]}")
+    if outside:
+        raise RuntimeError(f"{src['id']}: строк SAST нет в дереве: {outside[:5]}")
+    dump(catalog / src["id"] / "inputs" / "sast.json", {"build_date": build_date, "commit": src["commit"], "tools": tools,
+                                                        "entries": sast, "dropped": sast_dropped})
     return len(sast)
 
 
@@ -70,34 +85,32 @@ def build_example(src: dict, catalog: Path, headers: dict, mitre: str, eco_type:
     """Книга и запись каталога – только из сохранённых входов (без кэша, анализаторов и сети)."""
     out_dir = catalog / src["id"]
     inputs = out_dir / "inputs"
-    sast_doc = json.loads((inputs / "sast.json").read_text(encoding="utf-8"))
-    sast, sast_dropped = sast_doc["entries"], sast_doc.get("dropped") or {}
-    for name in ("sast.json", "sca.json", "licenses.json"):  # все входы – той же ревизии
-        doc = sast_doc if name == "sast.json" else json.loads((inputs / name).read_text(encoding="utf-8"))
+    docs = {name: export_step.read_json(inputs / name) for name in ("sast.json", "sca.json", "licenses.json")}
+    for name, doc in docs.items():  # все входы – той же ревизии
         if doc.get("commit") != src["commit"]:
             raise RuntimeError(f"{src['id']}: {name} – другого коммита ({doc.get('commit')}); пересоберите входы")
-    sca_doc = json.loads((inputs / "sca.json").read_text(encoding="utf-8"))
-    excluded_paths = {x["manifest"] for x in sca_doc.get("excluded_manifests") or []}
+    sast_doc, sca_doc, lic_doc = docs.values()
+    sast, sast_dropped = sast_doc["entries"], sast_doc["dropped"]
+    excluded_paths = {x["manifest"] for x in sca_doc["excluded_manifests"]}
     for m in src["manifests"]:
         snap = inputs / "lock" / sca_step.slug(m["path"]) / sca_step.LOCK_NAMES.get(m["ecosystem"], "-")
         if m["path"] not in excluded_paths and not snap.is_file():
             raise RuntimeError(f"{src['id']}: нет снимка зависимостей {m['path']} – пересоберите шаг sca")
-    lic_doc = json.loads((inputs / "licenses.json").read_text(encoding="utf-8"))
     sca, sca_dropped = export_step.sca_selected(sca_doc["entries"])
     lic_rows = []
-    lic_skipped = 0
+    lic_dropped = Counter({"нет данных о лицензиях экосистемы": 0})
     for e in lic_doc["entries"]:
         if e["ecosystem"].lower() == "go" and e["name"] in ("stdlib", "toolchain"):
-            lic_skipped += 1  # версия Go из директивы go – не компонент
+            lic_dropped["псевдопакет Go (stdlib, toolchain)"] += 1  # версия Go из директивы go – не компонент
             continue
         cls = sca_step.license_class(e["licenses"], e["ecosystem"])
         if cls is None:
-            lic_skipped += 1
+            lic_dropped["нет данных о лицензиях экосистемы"] += 1
             continue
         lic_rows.append({**e, "severity": cls[0], "category": cls[1]})
     lic_rows.sort(key=lambda e: ({"High": 0, "Medium": 1, "Low": 2}[e["severity"]],
                                  "dev" in (e.get("dependency_groups") or []), e["codebase"], e["name"], e["version"]))
-    lic_over = max(0, len(lic_rows) - export_step.LICENSE_LIMIT)
+    lic_dropped["сверх предела"] = max(0, len(lic_rows) - export_step.LICENSE_LIMIT)
     lic_rows = lic_rows[:export_step.LICENSE_LIMIT]
     number = int(f"9{src['number']}0000") + 1
     start = number
@@ -142,27 +155,28 @@ def build_example(src: dict, catalog: Path, headers: dict, mitre: str, eco_type:
         "codebases": [{"name": cb["name"], "path": cb["path"].strip("/"), "languages": cb["languages"]}
                       for cb in src["codebases"]],
         "sca_inputs": [{"manifest": m["path"], "codebase": m["codebase"], "ecosystem": m["ecosystem"],
-                        "excluded": any(x["manifest"] == m["path"] for x in sca_doc.get("excluded_manifests") or []),
+                        "excluded": m["path"] in excluded_paths,
                         "snapshot": (f"inputs/lock/{sca_step.slug(m['path'])}/"
                                      f"{sca_step.LOCK_NAMES.get(m['ecosystem'], '')}")
-                        if (inputs / "lock" / sca_step.slug(m["path"]) /
-                            sca_step.LOCK_NAMES.get(m["ecosystem"], "-")).is_file()
-                        and not any(x["manifest"] == m["path"] for x in sca_doc.get("excluded_manifests") or [])
-                        else ""}
+                        if m["path"] not in excluded_paths else ""}  # снимок есть: проверено в начале
                        for m in src["manifests"]],
-        "excluded_manifests": sca_doc.get("excluded_manifests") or [],
-        "excluded_modules": sca_doc.get("excluded_modules") or [],
+        "excluded_manifests": sca_doc["excluded_manifests"],
+        "excluded_modules": sca_doc.get("excluded_modules") or [],  # входы до появления раздела его не содержат
         "export": {"file": f"{src['id']}/export.xlsx", "sha256": hashlib.sha256(book.read_bytes()).hexdigest(),
                    "sast": len(sast_rows), "sca": len(sca_rows), "compliance": len(comp_rows), "start_id": start,
-                   "tools": tools, "osv_date": sca_doc.get("osv_date", build_date),
+                   "tools": tools, "osv_date": sca_doc["osv_date"],
                    "dropped": {"sast": sast_dropped, "sca": sca_dropped,
-                               "licenses": {"нет данных о лицензиях экосистемы": lic_skipped,
-                                            "сверх предела": lic_over}}},
+                               "licenses": dict(lic_dropped)}},
         "expected_missing": [],
     }
 
 
-def export_step_dump(path: Path, data) -> None:
+def dump(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8",
-                    newline="\n")
+    part = path.with_name(path.name + ".part")  # сбой записи не портит прежний файл
+    try:
+        part.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8",
+                        newline="\n")
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)

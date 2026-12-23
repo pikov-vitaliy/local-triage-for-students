@@ -70,6 +70,7 @@ def test_control_before_reload_does_not_unload(env: Env, control: str, expected:
     assert env.runner.run_status(run_id)["slow_model"] is None
 
 
+@pytest.mark.timing
 @pytest.mark.parametrize("control, expected", [("pause", "paused"), ("stop", "stopped")])
 def test_control_interrupts_wait_for_unload(env: Env, monkeypatch, control: str, expected: str):
     polled = threading.Event()

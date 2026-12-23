@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const fsx = require('./fsx');
 
-const { StandError } = require('./paths');
+const { StandError, refusal } = require('./paths');
 const { t } = require('./lang');
 const { readJson, writeJsonAtomic } = require('./stand');
 const { npmVersionOf } = require('./version');
@@ -31,7 +31,7 @@ function fsyncDir(dir) {
 }
 
 function observe(pgDir) {
-  const at = (name) => fs.existsSync(path.join(pgDir, name));
+  const at = (name) => fsx.present(path.join(pgDir, name));
   const mark = readJson(path.join(pgDir, 'switch.json'));
   const nextInfo = readJson(path.join(pgDir, 'next.json'));
   return {
@@ -77,9 +77,45 @@ function unclear(pgDir, s) {
   if (s.next) where.push(t(`копия после обновления: ${path.join(pgDir, 'next')}`, `copy after the update: ${path.join(pgDir, 'next')}`));
   const name = (s.mark && s.mark.backup) || (s.nextInfo && s.nextInfo.backup);
   if (name) where.push(t(`оригинал до обновления: ${path.join(pgDir, 'backups', name)}`, `original before the update: ${path.join(pgDir, 'backups', name)}`));
-  return new StandError(t('Обновление схемы базы прервано в состоянии, из которого стенд не продолжает сам. Ничего не удалено. ' +
-    `${where.join('; ')}. Порядок возврата базы до обновления – в README пакета, раздел «Вернуть базу до обновления».`, 'The database schema update was interrupted in a state from which the stand does not continue by itself. Nothing was deleted. ' +
-    `${where.join('; ')}. How to restore the database from before the update: see the package README, section "Restore the database from before the update".`));
+  return refusal(t('Обновление схемы базы прервано в состоянии, из которого стенд не продолжает сам. Ничего не удалено. ' +
+    `${where.join('; ')}.`, 'The database schema update was interrupted in a state from which the stand does not continue by itself. Nothing was deleted. ' +
+    `${where.join('; ')}.`),
+  t('Порядок возврата базы до обновления – в README пакета, раздел «Вернуть базу до обновления».',
+    'How to restore the database from before the update: see the package README, section "Restore the database from before the update".'));
+}
+
+/** Отказ: прежняя установка осталась без базы (why – чего нет), и вернуть её нечем. */
+function lost(pgDir, why) {
+  const backups = path.join(pgDir, 'backups');
+  return refusal(t(`${why} Это прежняя установка стенда, и пустую базу вместо неё стенд сам не создаёт.`,
+    `${why} This is an existing stand installation, and the stand does not replace it with an empty database by itself.`),
+  t(`Прежние базы – в ${backups}. Начать с новой базы: запустите стенд с ключом --new-database.`,
+    `Previous databases are in ${backups}. To start with a new database, run the stand with --new-database.`));
+}
+
+/**
+ * Что запуск сделает с прерванным обновлением: {s, steps, base, stuck}. base – каталог, который после этих шагов станет pg/data
+ * ('' – базы не будет), stuck – отказ, если сам стенд не продолжит. verify(dir, required) – проверка каталогов, которые шаги тронут. Только чтение: по этому же
+ * ответу --doctor говорит, встанет ли стенд.
+ */
+function recovery(pgDir, verify) {
+  const s = observe(pgDir);
+  const p = (name) => path.join(pgDir, name);
+  const steps = decide(s);
+  const named = (s.mark && s.mark.backup) || (s.nextInfo && s.nextInfo.backup);
+  const original = named ? p(path.join('backups', String(named))) : '';
+  const forward = steps.some((step) => ['switch', 'second-rename', 'second-rename-unmarked'].includes(step));
+  const base = forward ? p('next') : steps.includes('restore-original') ? original : s.data ? p('data') : '';
+  // мажорная версия каждого каталога, который шаги тронут, – до первого переноса или удаления (ревью круга 5)
+  if (verify) {
+    if (steps.some((step) => step !== 'drop-next-json')) {
+      for (const dir of [p('data'), p('next'), p('next.tmp'), original]) {
+        // будущий pg/data – целый кластер своей версии; pg/data на месте такой проверке подлежит, когда снимается метка
+        if (dir && fsx.present(dir)) verify(dir, dir === base && (dir !== p('data') || steps.includes('drop-mark')));
+      }
+    }
+  }
+  return { s, steps, base, stuck: steps.includes('unclear') ? unclear(pgDir, s) : null };
 }
 
 /**
@@ -87,25 +123,8 @@ function unclear(pgDir, s) {
  * подтверждением каталога или не запущен); false – не установить, каталог не трогается.
  */
 async function recover(pgDir, ops, say = () => {}) {
-  const s = observe(pgDir);
+  const { s, steps, stuck } = recovery(pgDir, ops.verify);
   const p = (name) => path.join(pgDir, name);
-  const steps = decide(s);
-  // мажорная версия каждого каталога, который шаги тронут, – до первого переноса или удаления (ревью круга 5)
-  if (ops.verify) {
-    const named = (s.mark && s.mark.backup) || (s.nextInfo && s.nextInfo.backup);
-    const original = named ? p(path.join('backups', String(named))) : '';
-    const becomesData = new Set(); // каталог, который шаги поставят на место pg/data: целый кластер своей версии
-    for (const step of steps) {
-      if (step === 'switch' || step === 'second-rename' || step === 'second-rename-unmarked') becomesData.add(p('next'));
-      if (step === 'restore-original' && original) becomesData.add(original);
-      if (step === 'drop-mark') becomesData.add(p('data')); // метка снимается только над пригодным рабочим каталогом
-    }
-    if (steps.some((step) => step !== 'drop-next-json')) {
-      for (const dir of [p('data'), p('next'), p('next.tmp'), original]) {
-        if (dir && fs.existsSync(dir)) ops.verify(dir, becomesData.has(dir));
-      }
-    }
-  }
   for (const step of steps) {
     if (step === 'remove-next-tmp') {
       fsx.rmSync(p('next.tmp'), { recursive: true, force: true });
@@ -116,7 +135,7 @@ async function recover(pgDir, ops, say = () => {}) {
       say(t('Довожу второй шаг переключения базы…', 'Finishing the second step of the database switch…'));
       fsx.renameSync(p('next'), p('data'));
       fsyncDir(pgDir);
-      if (fs.existsSync(p('backups'))) fsyncDir(p('backups'));
+      if (fsx.present(p('backups'))) fsyncDir(p('backups'));
       finishSwitch(pgDir);
     } else if (step === 'drop-mark') {
       finishSwitch(pgDir);
@@ -138,7 +157,7 @@ async function recover(pgDir, ops, say = () => {}) {
     } else if (step === 'drop-next-json') {
       fsx.rmSync(p('next.json'), { force: true });
     } else {
-      throw unclear(pgDir, s);
+      throw stuck;
     }
   }
 }
@@ -156,7 +175,7 @@ function switchOver(pgDir, backup) {
 
 function finishSwitch(pgDir) {
   // перенос в backups – на диске до снятия меток в любой ветке завершения (ревью круга 4, Д2)
-  if (fs.existsSync(path.join(pgDir, 'backups'))) fsyncDir(path.join(pgDir, 'backups'));
+  if (fsx.present(path.join(pgDir, 'backups'))) fsyncDir(path.join(pgDir, 'backups'));
   fsx.rmSync(path.join(pgDir, 'switch.json'), { force: true });
   fsx.rmSync(path.join(pgDir, 'next.json'), { force: true });
   fsyncDir(pgDir);
@@ -170,7 +189,7 @@ function sha256(file) {
 
 /** Копия остановленного кластера с проверкой SHA-256 каждого файла; ответ – перечень {путь: sha256 оригинала}. */
 function copyVerified(source, target) {
-  if (fs.existsSync(path.join(source, 'postmaster.pid'))) {
+  if (fsx.present(path.join(source, 'postmaster.pid'))) {
     throw new StandError(t(`Сервер на ${source} не остановлен (есть postmaster.pid): копия не снимается.`, `The server on ${source} is not stopped (postmaster.pid exists): no copy is taken.`));
   }
   const files = {};
@@ -215,7 +234,7 @@ function writeExclusive(file, text) {
 function writeBackupMeta(pgDir, backup, meta, passwordFile, restrict = () => {}) {
   const dir = path.join(pgDir, 'backups');
   let password = '';
-  if (passwordFile && fs.existsSync(passwordFile)) {
+  if (passwordFile && fsx.present(passwordFile)) {
     // права – до записи пароля, копия появляется под своим именем только целой (ревью круга 5)
     fsx.writeSecret(path.join(dir, `${backup}.pg.pw`), fs.readFileSync(passwordFile), restrict, { exclusive: true });
     password = `${backup}.pg.pw`;
@@ -229,7 +248,8 @@ function writeBackupMeta(pgDir, backup, meta, passwordFile, restrict = () => {})
  * минуты не перезаписывает прежнюю копию и не застревает на переключении.
  */
 function uniqueBackupName(pgDir, base) {
-  const taken = (name) => ['', '.files.json', '.json', '.pg.pw'].some((ext) => fs.existsSync(path.join(pgDir, 'backups', `${name}${ext}`)));
+  const names = new Set(fsx.namesIn(path.join(pgDir, 'backups')).map((name) => name.toLowerCase())); // не прочитана или не папка – отказ, а не «свободно»
+  const taken = (name) => ['', '.files.json', '.json', '.pg.pw'].some((ext) => names.has(`${name}${ext}`.toLowerCase()));
   if (!taken(base)) return base;
   for (let n = 2; n < 1000; n += 1) if (!taken(`${base}-${n}`)) return `${base}-${n}`;
   throw new StandError(t(`В ${path.join(pgDir, 'backups')} нет свободного имени для копии ${base}.`, `There is no free name for copy ${base} in ${path.join(pgDir, 'backups')}.`));
@@ -330,5 +350,95 @@ async function migrateCopy(ops, port, before) {
   if (!kept.ok) throw new StandError(t(`После обновления схемы изменилось число строк (${kept.differ.concat(kept.lost).join(', ')}).`, `The row count changed after the schema update (${kept.differ.concat(kept.lost).join(', ')}).`));
 }
 
-module.exports = { fsyncFile, fsyncDir, observe, decide, recover, updateSchema, copyVerified, sameCounts, switchOver, uniqueBackupName, writeBackupMeta,
+/**
+ * Незаконченные переносы --new-database среди прежних копий: {name, pw, empty}. had – pg/data на месте, secret – байты файла
+ * пароля или null. name – копия, где перенос продолжится, pw – пароль, который в ней уже лежит. Решает содержимое: пароль
+ * уходит в копию раньше базы, поэтому такой же пароль и есть признак своей копии. База без пароля рядом или с другим паролем в
+ * незаконченной копии – след прежней версии, которая переносила базу первой. Если такая база одна, пароля рядом с ней нет, а
+ * метаданные целы, пароль её; иначе чей он, не известно – отказ.
+ * empty – пустые копии. Только чтение: по этому же ответу --doctor судит, состоится ли перенос.
+ */
+function replacedCopies(backups, had, secret) {
+  const names = fsx.namesIn(backups).sort();
+  const live = [];
+  for (const name of names) {
+    const dir = path.join(backups, name);
+    const meta = (names.includes(`${name}.json`) && readJson(`${dir}.json`)) || {};
+    if (meta.state === 'done' || meta.kind === 'schema-update') continue;
+    const data = fsx.present(path.join(dir, 'data'));
+    if (had && data) continue; // здесь уже лежит другая база
+    const pw = fsx.contentOf(path.join(dir, 'pg.pw'), null);
+    live.push({ name, data, pw, known: meta.kind === 'replaced' && meta.state === 'moving', same: Boolean(secret && pw && pw.equals(secret)) });
+  }
+  const bases = live.filter((copy) => copy.data);
+  const open = secret ? bases.filter((copy) => !copy.pw || copy.known) : []; // чья база, пароль рядом не говорит
+  let found = secret ? bases.find((copy) => copy.same) : bases.filter((copy) => copy.known).pop(); // переносить уже нечего – отметить последнюю
+  if (!found && open.length) {
+    if (open.length > 1 || open[0].pw || !open[0].known) {
+      const list = open.map((copy) => path.join(backups, copy.name)).join(', ');
+      throw refusal(t(`В прежних копиях есть база без файла пароля или с другим паролем (${list}), а чей пароль лежит в папке secrets, не установлено. Ничего не изменено.`,
+        `The previous copies contain a database without a password file or with a different password (${list}), and whose password is in the secrets folder is not known. Nothing was changed.`),
+      t('Покажите это сообщение преподавателю.', 'Show this message to your teacher.'));
+    }
+    [found] = open;
+  }
+  const { name, pw } = found || live.find((copy) => copy.same) || { name: '', pw: null };
+  return { name, pw, empty: live.filter((copy) => copy.known && !copy.data && !copy.pw).map((copy) => copy.name) };
+}
+
+/**
+ * --new-database: база pg/data и её пароль (файл pwFile) уходят в копию pg/backups; сервер на pg/data уже остановлен. Ответ – папка
+ * копии, '' – переносить нечего. ctx: version – версия стенда у этой базы, restrict(file) – права файла пароля, rebind() –
+ * привязка к папке кода нового запуска. Порядок: пароль в копию, метаданные, база, последним – исходный файл пароля. На каком
+ * бы шаге перенос ни прервался, у базы в копии уже есть её пароль, а следующий запуск доводит перенос в той же копии.
+ */
+function setAside(pgDir, pwFile, ctx) {
+  const dataDir = path.join(pgDir, 'data');
+  const backups = path.join(pgDir, 'backups');
+  // всё читается до первой записи: отказ чтения оставляет всё на месте
+  const had = fsx.present(dataDir);
+  const secret = fsx.contentOf(pwFile, null);
+  const { name: begun, pw: copied, empty } = replacedCopies(backups, had, secret);
+  for (const one of begun ? [] : empty) { // пустые копии убираются: новая получит своё время и версию
+    try {
+      fs.rmdirSync(path.join(backups, one));
+      fs.rmSync(path.join(backups, `${one}.json`), { force: true });
+    } catch { /* причина: в папке что-то есть – она и должна остаться */ }
+  }
+  if (!begun && !had && !secret) return '';
+  const before = (begun && readJson(path.join(backups, `${begun}.json`))) || {};
+  let shown = ctx.version;
+  try { shown = npmVersionOf(shown); } catch { /* причина: версия неизвестна – в имени копии она как есть */ }
+  const created = new Date().toISOString();
+  const meta = { kind: 'replaced', app_version: before.app_version || ctx.version, npm_version: before.npm_version || shown, created: before.created || created };
+  const name = begun || uniqueBackupName(pgDir, `${created.replace(/[-:]/g, '').replace('T', '-').slice(0, 13)}-replaced-v${shown}`);
+  const target = path.join(backups, name);
+  if (!begun) {
+    fs.mkdirSync(backups, { recursive: true });
+    fs.mkdirSync(target); // эксклюзивно: прежняя копия с тем же именем не открывается заново
+  }
+  const copy = path.join(target, 'pg.pw');
+  if (secret) {
+    if (!copied) fsx.writeSecret(copy, secret, ctx.restrict); // права – до записи, на место – целым
+    const written = fsx.contentOf(copy, null);
+    if (!written || !written.equals(secret)) {
+      throw new StandError(t(`Копия пароля ${copy} не совпала с ${pwFile}: исходный файл оставлен. Запустите стенд с --new-database снова.`, `The password copy ${copy} does not match ${pwFile}: the original file was kept. Start the stand with --new-database again.`));
+    }
+    fsyncDir(target);
+  }
+  if (before.state !== 'moving') writeJsonAtomic(path.join(backups, `${name}.json`), { ...meta, state: 'moving', password_file: '' });
+  if (had) fsx.renameSync(dataDir, path.join(target, 'data'));
+  // пароль убирается и перенос отмечается законченным, только когда каталог действительно ушёл в копию
+  if (fsx.present(dataDir) || (had && !fsx.present(path.join(target, 'data')))) {
+    throw new StandError(t(`Перенос прежней базы ${dataDir} в ${target} не подтверждён: пароль базы оставлен на месте. Запустите стенд с --new-database снова.`,
+      `The move of the previous database ${dataDir} to ${target} is not confirmed: the database password was left in place. Start the stand with --new-database again.`));
+  }
+  for (const dir of [target, backups, pgDir]) fsyncDir(dir);
+  fsx.rmSync(pwFile, { force: true });
+  ctx.rebind(); // до отметки «done»: прерванный после неё запуск уже не ищет незавершённый перенос (ревью круга 6)
+  writeJsonAtomic(path.join(backups, `${name}.json`), { ...meta, state: 'done', password_file: secret || copied ? `${name}/pg.pw` : '' });
+  return target;
+}
+
+module.exports = { fsyncFile, fsyncDir, observe, decide, recovery, recover, lost, updateSchema, copyVerified, sameCounts, switchOver, uniqueBackupName, writeBackupMeta, replacedCopies, setAside,
   BOOKKEEPING };

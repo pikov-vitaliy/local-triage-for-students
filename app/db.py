@@ -338,8 +338,9 @@ class ScaSnapshot:
 
     def __init__(self, project_id: int, hub_id: str, project_exists: bool, state: dict | None, *,
                  numbers: dict[str, int] | None = None, stats: dict | None = None, next_id: int | None = None,
-                 fingerprint: str = "none", reserved: int = 0) -> None:
+                 fingerprint: str = "none", reserved: int = 0, vendor: dict[str, list[str]] | None = None) -> None:
         self.project_id, self.hub_id, self.project_exists = project_id, hub_id, project_exists
+        self._vendor = vendor or {}  # соответствия поставщика для выгрузки VEX (vendor_map)
         self._state = state
         self.row = state["own"] if state else None
         self.package = state["package"] if state else None
@@ -354,6 +355,20 @@ class ScaSnapshot:
         self.next_id = next_id
         self.fingerprint = fingerprint
         self.reserved = int(reserved or 0)  # наибольший номер дефекта из карточки в работе (Database.reserved_defect_number)
+
+    def for_finding(self, hub_id: str) -> ScaSnapshot:
+        """Тот же снимок пакета, открытый с другой его находки: своей (row, review) становится она, остальное общее."""
+        own = self.get_finding_by_hub_id(self.project_id, hub_id)
+        if own is None:
+            raise LookupError("находки нет в снимке пакета")
+        return ScaSnapshot(self.project_id, hub_id, self.project_exists, {**(self._state or {}), "own": own},
+                           numbers=self.numbers, stats=self.stats, next_id=self.next_id, fingerprint=self.fingerprint,
+                           reserved=self.reserved, vendor=self._vendor)
+
+    def vendor_map(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        """Как ast_map, но регистр номера не важен – ни в выгрузке, ни в сохранённой карте. Есть только у снимков
+        sca_package_snapshots и только для файла VEX: карточка, дефект и отпечаток читают карту по точному номеру."""
+        return {x: self._vendor[x.lower()] for x in ids if x.lower() in self._vendor}
 
     # --- чтения, которыми пользуется sca_defect
     def defect_number(self, project_id: int, key: str) -> int | None:
@@ -3325,8 +3340,8 @@ class Database:
                             " answer_sig, finding_sig, verdict_id FROM reviews WHERE project_id = ? AND hub_id = ?",
                             (project_id, hub_id)).fetchone()
             if reviewed and old is not None and old["decision"] == "later":
-                raise ValueError(i18n._("Отложенная находка остаётся непроверенной: сначала выберите «Согласен» или "
-                                 "«Не согласен»."))
+                raise ValueError(i18n._("Отложенная находка остаётся непроверенной: сначала выберите и сохраните "
+                                 "другое решение."))
             if reviewed and old is not None and old["decision"] == "agree" and self._answer_moved(
                     c, project_id, source["data"], old["answer_sig"]):
                 # «Согласен с агентом» принято по другому ответу: проверенным его не сделать, пока человек не
@@ -4029,8 +4044,8 @@ class Database:
             running = c.execute("SELECT id FROM sca2_research_runs WHERE project_id = ? AND state = 'running'",
                                 (project_id,)).fetchone()
             if running is not None:
-                raise RuntimeError(i18n._("По проекту уже идёт получение №{run_id}: остановите его или дождитесь конца.",
-                                          run_id=running['id']))
+                raise RuntimeError(i18n._("По проекту уже идёт исследование компонентов №{run_id}: остановите его или "
+                                          "дождитесь конца.", run_id=running['id']))
             self._check_profile_allows(c, execution.get("provider_id"), None)
             execution_id = self._insert_execution(c, execution, ts)
             cur = c.execute(
@@ -4287,7 +4302,8 @@ class Database:
     def resume_research_run(self, run_id: int) -> dict:
         """«Продолжить» остановленное или прерванное получение по тому же согласию: строки, оставшиеся «в очереди»,
         идут дальше; строки «отправлено» без результата получают «результат неизвестен» и в очередь не возвращаются
-        (К11). Другое идущее получение проекта – RuntimeError."""
+        (К11). Другое идущее получение проекта – RuntimeError; состав проекта разошёлся с заданием – TaskSuperseded,
+        получение остаётся как было."""
         ts = now_iso()
         with self._tx() as c:
             run = c.execute("SELECT * FROM sca2_research_runs WHERE id = ?", (int(run_id),)).fetchone()
@@ -4296,6 +4312,10 @@ class Database:
             consent = c.execute("SELECT state FROM sca_research_consents WHERE id = ?", (run["consent_id"],)).fetchone()
             if consent is None or consent["state"] != "active":
                 raise RuntimeError(i18n._("Согласие отозвано: нужно новое согласие."))
+            task = c.execute("SELECT state FROM sca2_tasks WHERE id = ?", (run["task_id"],)).fetchone()
+            _, digest = self._composition(c, run["project_id"])
+            if task is None or task["state"] != "current" or self._task_composition(c, run["task_id"]) != digest:
+                raise TaskSuperseded(0, "состав изменился")
             c.execute("UPDATE sca2_research_run_rows SET state = 'unknown', reason = ?, sending_at = NULL, updated_at = ?"
                       " WHERE run_id = ? AND state = 'sending'",
                       (i18n.N_("обращение ушло, результат неизвестен – запрос мог быть оплачен"), ts, int(run_id)))
@@ -4813,19 +4833,28 @@ class Database:
             placed.setdefault(r["input_ref"], {})[r["hub_id"]] = None if r["set_no"] is None else int(r["set_no"])
         return [{**r, "set_no": int(r["set_no"]), "placed": placed.get(r["input_ref"], {})} for r in notes]
 
-    def _sca_package_state(self, c: Connection, project_id: int, hub_id: str) -> dict | None:
+    def _sca_rows(self, c: Connection, project_id: int) -> list[dict]:
+        """Все находки SCA проекта, в том числе пропавшие из выгрузки, в порядке записи."""
+        return [self._finding_row(dict(r)) for r in c.execute(
+            "SELECT * FROM findings WHERE project_id = ? AND kind = 'SCA' ORDER BY id", (project_id,))]
+
+    def _sca_package_state(self, c: Connection, project_id: int, hub_id: str,
+                           group: list[dict] | None = None) -> dict | None:
         """Всё, из чего строится дефект SCA по находке hub_id, одним чтением соединения c: сама находка, находки её пакета
         (экосистема, имя, версия; в том числе пропавшие из выгрузки) с решениями, ответы агента по пакету (от новых к
-        старым) и соответствия AST → CVE по идентификаторам пакета. None – находки нет или она не SCA."""
-        row = c.execute("SELECT * FROM findings WHERE project_id = ? AND hub_id = ?", (project_id, hub_id)).fetchone()
-        if row is None or row["kind"] != "SCA":
-            return None
-        own = self._finding_row(dict(row))
+        старым) и соответствия AST → CVE по идентификаторам пакета. None – находки нет или она не SCA.
+        group – находки этого пакета, уже прочитанные вызывающим (sca_package_snapshots): таблица находок не читается."""
+        if group is not None:
+            own = next(m for m in group if m["hub_id"] == hub_id)
+        else:
+            row = c.execute("SELECT * FROM findings WHERE project_id = ? AND hub_id = ?", (project_id, hub_id)).fetchone()
+            if row is None or row["kind"] != "SCA":
+                return None
+            own = self._finding_row(dict(row))
         eco, name, version = package_identity.of(own["data"])  # эффективная тройка (план dev17, п. 4.3)
         members: list[dict] = []
         ids: set[str] = set()
-        for member in c.execute("SELECT * FROM findings WHERE project_id = ? AND kind = 'SCA' ORDER BY id", (project_id,)):
-            item = self._finding_row(dict(member))
+        for item in group if group is not None else self._sca_rows(c, project_id):
             d = item["data"]
             if package_identity.of(d) == (eco, name, version):
                 members.append(item)
@@ -4962,6 +4991,31 @@ class Database:
             next_id = self.neighbor_unreviewed(project_id, state["own"]["pos"], "next", kinds=("SCA",))
             return ScaSnapshot(project_id, hub_id, exists, state, numbers=numbers, stats=stats, next_id=next_id,
                                fingerprint=self._sca_state_fingerprint(state), reserved=reserved)
+
+    def sca_package_snapshots(self, project_id: int) -> list[ScaSnapshot]:
+        """Снимки всех пакетов SCA проекта, у которых есть находки в текущей выгрузке, – одним согласованным чтением
+        (выгрузка VEX, ADR-0161). Находки читаются один раз на проект, а не на каждый пакет. Своя находка снимка – первая
+        из текущей выгрузки, другую открывает ScaSnapshot.for_finding. Номеров дефектов, счётчиков и отпечатка нет.
+        Соответствия поставщика без учёта регистра (ScaSnapshot.vendor_map) – одним проходом по карте на проект: ключ
+        таблицы здесь не помогает, а схему выгрузка не меняет."""
+        with self._lock:
+            groups: dict[tuple[str, str, str], list[dict]] = {}
+            ids: set[str] = set()
+            for item in self._sca_rows(self._conn, project_id):
+                groups.setdefault(package_identity.of(item["data"]), []).append(item)
+                ids.update(str(x).lower() for x in [*(item["data"].get("cve") or []), *(item["data"].get("vuln_ids") or [])])
+            vendor: dict[str, list[str]] = {}
+            for r in self._conn.execute("SELECT DISTINCT lower(ast_id) AS ast_id, vuln_id FROM ast_map"
+                                        " WHERE lower(ast_id) = ANY(?) ORDER BY 1, 2", (sorted(ids),)):
+                vendor.setdefault(r["ast_id"], []).append(r["vuln_id"])
+            result = []
+            for group in groups.values():
+                current = next((m["hub_id"] for m in group if not m["missing"]), None)
+                if current is not None:
+                    result.append(ScaSnapshot(project_id, current, True,
+                                              self._sca_package_state(self._conn, project_id, current, group),
+                                              vendor=vendor))
+            return result
 
     @staticmethod
     def _number_guard(c: Connection, project_id: int, key: str, number: int, expect_number: object,
@@ -5294,8 +5348,8 @@ class Database:
         их всё равно сгенерировала. stats_partial – замеры неполные (ответ прерван сбоем связи: что успела
         сгенерировать прерванная попытка, неизвестно); прогон считает такие находки (runs.partial_stats). Отметка,
         поставленная находке до паузы (mark_item_partial), сохраняется и учитывается так же.
-        eta_sample=False – ответ не входит в выборку оценки времени: он медленный или первый после загрузки
-        модели (app/triage.py)."""
+        eta_sample=False – ответ не входит в выборку оценки времени: он медленный или первый после
+        автоматической перезагрузки модели (app/triage.py)."""
         if model_seconds is None:
             model_seconds = seconds
         if state not in ITEM_STATES or state == "pending":
@@ -5856,10 +5910,10 @@ class Database:
                         anchor_hub_id: str, targets: list[dict], number_keys: list[str], command_text: str,
                         hub_url: str, app_id: int | None, left_out: list[dict] | None = None,
                         warnings: list[str] | None = None, source_fingerprint: str = "", state: str = "blank",
-                        origin: str = "app", draft_owner_id: int | None = None) -> dict:
+                        origin: str = "app", draft_owner_id: int | None = None, blank_json: str = "") -> dict:
         """Новая строка дефекта: начальное состояние state (дефект приложения – «заготовка запрошена», занесение из Hub
         – import_reading) и происхождение origin ('app' или 'import'). Вид '' допустим только у занесения до «Занести»
-        (ADR-0124 п. 2)."""
+        (ADR-0124 п. 2). blank_json – что запомнить до ответа Hub с заготовкой (hub_defects.block_target_json)."""
         from app import hub_ops
         if origin not in ("app", "import") or (not kind and origin != "import"):
             raise ValueError("вид дефекта не задан или неизвестное происхождение строки")
@@ -5867,10 +5921,11 @@ class Database:
         cur = c.execute(
             "INSERT INTO hub_defects(project_id, kind, number, summary, anchor_hub_id, targets_json, left_out_json,"
             " warnings_json, number_keys_json, command_text, source_fingerprint, hub_url, app_id, state, origin,"
-            " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" " RETURNING id",
+            " blank_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " RETURNING id",
             (project_id, kind, number, summary, str(anchor_hub_id), dumps(list(targets)), dumps(list(left_out or [])),
              dumps(list(warnings or [])), dumps(list(number_keys)), command_text, str(source_fingerprint or ""),
-             hub_ops.hub_base(hub_url), app_id, state, origin, ts, ts))
+             hub_ops.hub_base(hub_url), app_id, state, origin, blank_json, ts, ts))
         from app.defect_drafts import initialize
         row_id = cur.fetchone()[0]
         initialize(c, dict(c.execute("SELECT * FROM hub_defects WHERE id = ?", (row_id,)).fetchone()), draft_owner_id)

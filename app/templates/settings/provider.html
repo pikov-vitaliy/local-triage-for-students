@@ -18,11 +18,20 @@
 </div>
 {% if check.saved_first %}<p class="callout callout-ok" role="status" id="provider-saved-first">{% if check.key_dropped %}{{ _("Профиль сохранён: адрес сервера изменился – прежний ключ удалён, введите ключ заново.") }}{% else %}{{ _("Профиль сохранён.") }}{% endif %}</p>{% endif %}
 {% if notice %}<p class="callout callout-ok" role="status" id="provider-notice">{{ notice }}</p>{% endif %}
+{% if link %}
+<section class="callout callout-{{ link.tone }} provider-link" role="status" id="provider-link" aria-label="{{ _("Проверка связи") }}">
+  <p><strong>{{ _("Проверка связи") }}</strong> · <time datetime="{{ link.at }}">{{ link.at|ts }}</time></p>
+  <p id="provider-link-summary">{{ link.summary }}</p>
+  <ol class="link-steps">{% for s in link.steps %}
+    <li data-state="{{ s.state }}"><span>{{ s.label }}</span> <strong>{{ s.word }}</strong>{% if s.time %} <span class="small">{{ s.time }}</span>{% endif %}</li>{% endfor %}
+  </ol>
+</section>
+{% endif %}
 {% if external_on and collector.expected and not collector.addresses and profile and profile.trust == "external" %}{{ collector_warning(collector, "external") }}{% endif %}
 
 <form method="post" action="{{ action }}" class="settings-form provider-form" data-busy="{{ _("Сохраняю…") }}" autocomplete="off">
 {% if values.preset %}<input type="hidden" name="preset" value="{{ values.preset }}">{% endif %}
-{% if values.preset %}<p class="field" id="preset-examples"><label class="check"><input type="checkbox" name="examples_profile" value="1"{% if values.examples_profile != "0" %} checked{% endif %}> {{ _("Сделать этот профиль профилем для примеров (назначается проектам из каталога учебных примеров)") }}</label></p>{% endif %}
+{% if values.preset %}<p class="field" id="preset-examples"><label class="check"><input type="checkbox" name="examples_profile" value="1"{% if values.examples_profile != "0" %} checked{% endif %}> {{ _("Сделать этот профиль профилем для примеров (назначается проектам из каталога учебных примеров, кроме Demo Library)") }}</label></p>{% endif %}
   <button type="submit" name="action" value="save" class="visually-hidden" tabindex="-1" aria-hidden="true">{{ _("Сохранить") }}</button>
   {% if check.key_handle %}<input type="hidden" name="key_handle" value="{{ check.key_handle }}">{% endif %}
   {% if check.key_draft %}<input type="hidden" name="key_draft" value="{{ check.key_draft }}">{% endif %}
@@ -230,6 +239,7 @@
     <button type="submit" name="action" value="save" class="btn btn-primary" id="provider-save">{{ _("Сохранить") }}</button>
     {% if profile %}<button type="submit" name="action" value="probe" class="btn" data-busy="{{ _("Сохраняю и жду ответ…") }}" id="provider-probe">{% if not fixed %}{{ _("Сохранить и пробный ответ") }}{% else %}{{ _("пробный ответ") }}{% endif %}{% if profile.trust == "external" %} {{ _("(расходует токены)") }}{% endif %}</button>{% endif %}
     {% if profile and profile.kind in ("chat_completions", "messages") %}<button type="submit" name="action" value="search_check" class="btn" data-busy="{{ _("Сохраняю и ищу…") }}" id="provider-search-check">{{ _("Сохранить и проверить поиск (расходует запрос)") }}</button>{% endif %}
+    {% if profile and profile.trust == "external" %}<button type="submit" name="action" value="link_check" class="btn" data-busy="{{ _("Сохраняю и проверяю связь…") }}" id="provider-link-check" title="{{ _("Запрос списка моделей: видно, на каком шаге обрыв. Токены не расходуются.") }}">{{ _("Сохранить и проверить связь") }}</button>{% endif %}
     <a href="/settings/providers" class="btn btn-ghost">{{ _("К списку") }}</a>
   </div>
 </form>

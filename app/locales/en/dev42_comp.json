@@ -1,0 +1,21 @@
+{
+ "Здесь выясняют, что известно о версии компонента, и решают, что с ней делать. Решения по отдельным находкам – на вкладке SCA.": "Find out what is known about each component version here and decide what to do with it. Decisions on individual findings are made on the SCA tab.",
+ "Порядок работы с компонентами": "How to work with components",
+ "Соберите задание": "Build a task",
+ "Список компонентов текущей выгрузки с версиями.": "The components of the current export with their versions.",
+ "Исследуйте": "Research",
+ "Провайдером с этой страницы или внешним агентом: скачайте ZIP и загрузите ответ.": "With a provider from this page, or with an external agent: download the ZIP and upload the answer.",
+ "Решите по версии": "Decide on the version",
+ "Решение принимаете вы в карточке компонента, оно общее для версии.": "You make the decision on the component card; it applies to the whole version.",
+ "Задание устарело.": "The task is outdated.",
+ "После его сборки состав компонентов изменился: добавлено {added}, изменено {changed}, убрано {removed}. Исследование провайдером и загрузка ответа по этому заданию будут отклонены.": "The set of components has changed since it was built: {added} added, {changed} changed, {removed} removed. Provider research and answer upload for this task will be rejected.",
+ "Компонентов для нового задания в текущей выгрузке нет.": "The current export has no components for a new task.",
+ "Задание устарело: состав проекта изменился, а компонентов для нового задания в текущей выгрузке нет.": "The task is out of date: the project composition has changed, and the current export has no components for a new task.",
+ "Это задание заменено новым. Работайте по новому на вкладке «Компоненты»: запустите исследование через предпросмотр или скачайте ZIP и загрузите ответ.": "This task has been replaced by a new one. Use the new task on the Components tab: start the research through the preview, or download the ZIP and upload the answer.",
+ "Задание ещё не собрано: сначала соберите его.": "No task has been built yet: build it first.",
+ "Ни один компонент ещё не исследован, поэтому показатели по итогам исследования равны нулю. Это не значит, что уязвимостей нет: уязвимости из выгрузки –": "No component has been researched yet, so the research figures are zero. This does not mean there are no vulnerabilities: those from the export are",
+ "на вкладке SCA": "on the SCA tab",
+ "Числа в списке – по устаревшему заданию. Сначала обновите задание: запуск по нему будет отклонён.": "The numbers in the list come from an outdated task. Update the task first: a run based on it will be rejected.",
+ "Числа в списке – по устаревшему заданию, запуск по нему будет отклонён.": "The numbers in the list come from an outdated task; a run based on it will be rejected.",
+ "в текущее задание не входит": "not in the current task"
+}

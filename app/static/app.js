@@ -47,6 +47,7 @@
     var h = Math.floor(m / 60);
     return ltT("{h} ч {m} мин", {h: h, m: pad(m % 60)});
   }
+  window.ltDuration = duration;  // одно оформление времени и для observability.js
   function mib(value) {
     if (value === null || value === undefined || isNaN(Number(value))) return "–";
     var v = Number(value);
@@ -89,6 +90,7 @@
       el.title = el.hasAttribute("data-relative") ? localTime(iso) : iso;
     });
   }
+  window.ltLocalizeTimes = localizeTimes;  // список «Задачи» обновляется опросом (observability.js)
 
   // ------------------------------------------------------------------ значки, объявления, тосты
 
@@ -752,6 +754,9 @@
         var text = byId(ids[2]);
         if (text) text.textContent = answer.detail || event.detail.message || "";
         boundRow.hidden = false;
+        var bar = closest(boundRow, ".action-bar");
+        // низкая панель прокручивается: вопрос – сразу под закреплёнными сообщениями
+        if (bar) bar.scrollTop = boundRow.offsetTop - parseFloat(window.getComputedStyle(bar).scrollPaddingTop);
         if (boundBox) boundBox.focus();
       });
       boundForm.addEventListener("lt:done", function () {
@@ -871,6 +876,21 @@
     });
   }
 
+  // Текст дефекта SCA: отметка, которая уже действует, показана строкой (data-mark-done). Правка формы меняет текст,
+  // и отметка к нему не относится – вместо строки снова флажок, чтобы поставить её вместе с правкой. Сами флажки
+  // отметок (name="…_checked") текста не меняют: поставить одну – не повод переспрашивать другую
+  function initMarks() {
+    var form = byId("package-text-form");
+    if (!form) return;
+    function again(event) {
+      if (/_checked$/.test(event.target.name || "")) return;
+      $all("[data-mark-done]", form).forEach(function (line) { line.hidden = true; });
+      $all("[data-mark-again]", form).forEach(function (label) { label.hidden = false; });
+    }
+    form.addEventListener("input", again);
+    form.addEventListener("change", again);
+  }
+
   // [data-dismiss] закрывает ближайшее сообщение
   function initDismiss() {
     document.addEventListener("click", function (event) {
@@ -927,6 +947,11 @@
       if (opened && target) target.scrollIntoView({ block: "start" });
     }
     window.addEventListener("hashchange", revealAnchor);
+    // ссылка на якорь, который уже в адресе, события hashchange не даёт
+    document.addEventListener("click", function (event) {
+      var link = event.target.closest && event.target.closest('a[href^="#"]');
+      if (link && link.hash === location.hash) revealAnchor();
+    });
     revealAnchor();
   }
 
@@ -1712,9 +1737,11 @@
       "final-verdict": ltT("Не сохранено: выберите итоговый вердикт"), "kapo-state": ltT("Не сохранено: уточните состояние по ГОСТ Р КАПО")};
     // Текст для Hub – решение человека: без выбранного решения ответ модели не копируется (сервер проверяет то же)
     var NO_DECISION = ltT("Не скопировано: выберите решение – ответ модели ещё не принят");
-    function stopIfNoDecision() {
-      if (!radios.length || decision()) return false;
-      say(status, NO_DECISION, true, true);
+    function stopIfNoDecision(text) {
+      // отмеченный, но недоступный вариант (прежнее «Согласен с агентом», а ответа агента больше нет) – не выбор:
+      // браузер его не отправит
+      if (!radios.length || radios.some(function (r) { return r.checked && !r.disabled; })) return false;
+      say(status, text || NO_DECISION, true, true);
       var bar = closest(status, ".action-bar");
       if (bar) bar.scrollTop = 0;
       var first = radios.filter(function (r) { return !r.disabled; })[0];
@@ -1722,6 +1749,23 @@
       // карточка SAST: варианты решения – в шаге 5; прокрутить к ним с учётом закреплённых оглавления и панели
       var choice = first && byId("route") ? closest(first, "fieldset") || first : null;
       if (choice) choice.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" });
+      return true;
+    }
+    // Карточка SCA: переключатели решения – в нижней панели, а «Сохранить» – и в форме над ней. Без выбора форма не
+    // уходит: курсор – на первый доступный вариант, причина – строкой в той же панели, введённое остаётся на месте
+    // (бэклог 130). У SAST сохранить текст без решения можно, как раньше
+    var NO_CHOICE = ltT("Не сохранено: выберите решение в этой панели");
+    var choiceBox = kapo && radios.length ? closest(radios[0], "fieldset") : null;
+    function markChoice(missing) {
+      if (!choiceBox) return;
+      choiceBox.classList.toggle("is-missing", missing);
+      if (missing) choiceBox.setAttribute("aria-describedby", "copy-status");
+      else choiceBox.removeAttribute("aria-describedby");
+      if (!missing && status && status.textContent === NO_CHOICE) say(status, "", true);
+    }
+    function stopIfNoChoice() {
+      if (!choiceBox || !stopIfNoDecision(NO_CHOICE)) return false;
+      markChoice(true);
       return true;
     }
     var shownErrors = [];
@@ -1853,9 +1897,12 @@
     }
     form.addEventListener("input", refreshErrors);
     form.addEventListener("change", refreshErrors);
-    radios.forEach(function (radio) { radio.addEventListener("change", refreshErrors); });
+    radios.forEach(function (radio) {
+      radio.addEventListener("change", refreshErrors);
+      radio.addEventListener("change", function () { if (decision()) markChoice(false); });
+    });
     form.addEventListener("submit", function (event) {
-      if (stopIfMissing()) { event.preventDefault(); return; }
+      if (stopIfNoChoice() || stopIfMissing()) { event.preventDefault(); return; }
       draftSave(true);
       dirty = false;
       saving = true;  // сохранение ушло, страница перейдёт по ответу: «Отправить в Hub» до тех пор не отправляет
@@ -2759,11 +2806,13 @@
       if (button && button.classList.contains("btn-primary") !== (key === stage)) button.classList.toggle("btn-primary", key === stage);
     });
     if (bar.getAttribute("data-stage") !== stage) bar.setAttribute("data-stage", stage);
-    var value = byId("bar-decision-value");
-    if (value) {
-      var label = value.getAttribute({ false_positive: "data-fp", true_positive: "data-tp", later: "data-later" }[d] || "data-none");
-      if (label && value.textContent !== label) value.textContent = label;
-    }
+    // кнопки решения в панели – второй вид переключателей шага 5: своего состояния у них нет (ADR-0162)
+    $all("[data-decide]", bar).forEach(function (button) {
+      var on = button.getAttribute("data-decide") === d ? "true" : "false";
+      if (button.getAttribute("aria-pressed") !== on) button.setAttribute("aria-pressed", on);
+    });
+    var legacy = byId("bar-legacy");
+    if (legacy) legacy.hidden = !!d;  // прежнее решение («Риск принят») – пока не выбрано новое
     // «пройдено» – только по сохранённому: решение сохранено (правки сняты после сохранения), отметка «Внесено в Hub»
     if (routeWasDirty && !dirty && d) route.setAttribute("data-saved-outcome", d);
     routeWasDirty = dirty;
@@ -2904,6 +2953,13 @@
       var target = byId(button.getAttribute("data-press"));
       if (target && !target.disabled && !target.hidden) target.click();
     });
+    // [data-decide="исход"] в нижней панели: переключает поле решения шага 5 – дальше всё как при выборе там.
+    // click() курсор не переносит, поэтому страница не прокручивается к шагу 5
+    document.addEventListener("click", function (event) {
+      var button = closest(event.target, "[data-decide]");
+      var radio = button ? $(DECISION + button.getAttribute("data-decide") + '"]') : null;
+      if (radio && !radio.checked) radio.click();
+    });
     // этап пересчитывается после любых изменений, которые делает скрипт карточки
     var later = function () { window.setTimeout(routeAccent, 0); };
     document.addEventListener("change", later);
@@ -2949,6 +3005,7 @@
     var root = document.documentElement;
     var toTop = $("#to-top");
     var bars = $all(".action-bar, .selected-bar");
+    var live = $all(".action-bar .bar-live");
     var strips = $all("[data-sticky-strip]");
     var tables = $all(".table-sticky-head");
     var queued = false;
@@ -2958,6 +3015,7 @@
     }
     function measure() {
       root.style.setProperty("--bar-h", tallest(bars, function (el) { return el.offsetHeight; }) + "px");
+      root.style.setProperty("--live-h", tallest(live, function (el) { return el.offsetHeight; }) + "px");
       root.style.setProperty("--strip-h", tallest(strips, function (el) { return el.offsetHeight; }) + "px");
       tables.forEach(function (table) {
         var wrap = table.parentNode;
@@ -2996,7 +3054,7 @@
     window.addEventListener("resize", measure);
     if (window.ResizeObserver) {
       var watch = new window.ResizeObserver(measure);
-      bars.concat(strips, tables).forEach(function (el) { watch.observe(el); });
+      bars.concat(live, strips, tables).forEach(function (el) { watch.observe(el); });
     }
     measure();
     function goTop() {
@@ -3338,9 +3396,9 @@
     setText("progress-pct", Math.round(Number(s.progress) || 0) + "%");
     setText("progress-text", progressText(s));
     var finished = run.state === "done" || run.state === "stopped" || run.state === "error";
-    // на паузе оценки нет – «оценка после трёх ответов» при большем числе готовых вводила в заблуждение
+    // на паузе оценки нет – «оценка после нескольких ответов» при большем числе готовых вводила в заблуждение
     setText("eta", s.eta_s !== null && s.eta_s !== undefined ? "~" + duration(s.eta_s)
-      : (finished ? "–" : run.state === "paused" ? ltT("на паузе") : ltT("оценка после трёх ответов")));
+      : (finished ? "–" : run.state === "paused" ? ltT("на паузе") : ltT("оценка после нескольких ответов")));
     setText("elapsed", duration(s.elapsed_s));
     setText("avg-call", duration(s.avg_call_s));
 
@@ -3534,6 +3592,7 @@
   initDropzones();
   initElapsed();
   initFillFields();
+  initMarks();
   initChecklists();
   initRemember();
   initCodeFold();

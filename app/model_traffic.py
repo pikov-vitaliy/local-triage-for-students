@@ -331,7 +331,7 @@ def clean_value(value: Any, secrets: Any, budget: _Budget | None = None) -> Any:
     return value
 
 
-KEY_IN_ANSWER = "Ответ модели содержал ключ профиля: ответ не сохранён."
+KEY_IN_ANSWER = i18n.N_("Ответ модели содержал ключ профиля: ответ не сохранён.")
 
 
 def shows_secret(value: Any, secrets: Any) -> bool:

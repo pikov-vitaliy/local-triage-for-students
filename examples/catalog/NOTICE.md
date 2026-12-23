@@ -16,6 +16,8 @@
 | 8 | go-test-bench | https://github.com/Contrast-Security-OSS/go-test-bench (`92445700823205281369911a72b7127f18c8c9ed`) | MIT | 26 | 60 | 0 |
 | 9 | VulnerableLightApp | https://github.com/Aif4thah/VulnerableLightApp (`8998b55caab6a4a5bb2d725ad054c797c7d101f4`) | GPL-3.0-only | 9 | 1 | 0 |
 | 10 | OWASP crAPI | https://github.com/OWASP/crAPI (`b5fc307f3e5f875809b095b771108ef342a33724`) | Apache-2.0 | 80 | 60 | 30 |
+| 11 | Vulnserver | https://github.com/stephenbradshaw/vulnserver (`bbfc3a995bc9b8b0d1b350990fa328d5435c67d5`) | BSD-3-Clause | 31 | 0 | 0 |
+| 12 | exploit_me | https://github.com/bkerler/exploit_me (`3221bc691c110942439a35e27ebc46ceb5101223`) | MIT | 51 | 0 | 0 |
 
 Лицензия каждого примера установлена по файлу LICENSE и разделу о лицензии README закреплённой ревизии. Примеры распространяют их авторы; стенд скачивает их с GitHub по запросу.
 
@@ -40,6 +42,8 @@
 - go-test-bench: GHSA, GO
 - VulnerableLightApp: GHSA
 - OWASP crAPI: GHSA, GO, PYSEC
+- Vulnserver: записей нет
+- exploit_me: записей нет
 
 Условия использования данных – по таблице источников OSV (https://google.github.io/osv.dev/data/):
 
@@ -63,8 +67,10 @@
 - DVWA: SAST, вендорские и собранные файлы – 1; SAST, повтор той же строки – 1; SAST, сверх предела – 116; лицензии, нет данных о лицензиях экосистемы – 6
 - OWASP RailsGoat: SAST, вендорские и собранные файлы – 15; SAST, повтор той же строки – 1; SCA, сверх предела – 54; лицензии, нет данных о лицензиях экосистемы – 167
 - Damn Vulnerable GraphQL Application: SAST, повтор той же строки – 10
-- go-test-bench: SAST, повтор той же строки – 5; SCA, псевдопакет Go (stdlib, toolchain) – 128; SCA, сверх предела – 7; лицензии, нет данных о лицензиях экосистемы – 1
+- go-test-bench: SAST, повтор той же строки – 5; SCA, псевдопакет Go (stdlib, toolchain) – 128; SCA, сверх предела – 7; лицензии, псевдопакет Go (stdlib, toolchain) – 1
 - VulnerableLightApp: SAST, повтор той же строки – 1
-- OWASP crAPI: SAST, повтор той же строки – 19; SAST, сверх предела – 59; SAST, тесты – 19; SCA, псевдопакет Go (stdlib, toolchain) – 162; SCA, сверх предела – 339; лицензии, нет данных о лицензиях экосистемы – 2; лицензии, сверх предела – 15; манифест services/identity/build.gradle.kts – экосистема gradle не поддерживается сборщиком (нет файла блокировки)
+- OWASP crAPI: SAST, повтор той же строки – 19; SAST, сверх предела – 59; SAST, тесты – 19; SCA, псевдопакет Go (stdlib, toolchain) – 162; SCA, сверх предела – 339; лицензии, псевдопакет Go (stdlib, toolchain) – 2; лицензии, сверх предела – 15; манифест services/identity/build.gradle.kts – экосистема gradle не поддерживается сборщиком (нет файла блокировки)
+- Vulnserver: SAST, повтор той же строки – 9
+- exploit_me: SAST, повтор той же строки – 4
 
 Предел выгрузки: до 80 находок SAST (по кругу между правилами), до 60 строк SCA (сначала рабочие зависимости и больший CVSS), до 30 находок о лицензиях. Строка SCA без разрешённой версии в выгрузку не идёт: снимки разрешения зависимостей лежат во входах `*/inputs/lock/`.

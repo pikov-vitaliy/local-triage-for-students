@@ -23,6 +23,8 @@ from test_sca_research_net import good_row, make_profile, manifest_rows  # noqa:
 from test_sca_research_routes import AST_ID, CODEBASE, build_task, project_with_sca  # noqa: E402
 from test_web import ORIGIN, web  # noqa: E402, F401
 
+from app import osv
+
 
 def wait_run(web, run_id: int, timeout: float = 20.0) -> dict:  # noqa: F811
     deadline = time.monotonic() + timeout
@@ -129,7 +131,7 @@ def test_full_flow_run_page_status_stop_resume_requeue_and_card_source(web):  # 
         run = wait_run(web, run_id)
         assert run["state"] == "done" and run["rows_saved"] == 1 and run["rows_failed"] == 1
         page = web.client.get(f"/projects/{pid}/components/research/{run_id}").text
-        assert "Получение №" in page and "сохранена" in page and "не получена" in page and "Доисследовать оставшиеся" in page
+        assert f"Исследование компонентов №{run_id}" in page and "сохранена" in page and "не получена" in page and "Доисследовать оставшиеся" in page
         assert "Исследователь" in page and "flash-model" in page
         status = web.client.get(f"/projects/{pid}/components/research/{run_id}/status").json()
         assert status["run"]["state"] == "done" and {r["state"] for r in status["rows"]} == {"saved", "failed"}
@@ -551,6 +553,17 @@ def test_preview_names_the_osv_query(web):  # noqa: F811
             page = preview(web, pid).text
             assert "Запрос OSV" in page and "https://api.osv.dev" in page and "POST /v1/query" in page
             assert '&#34;status&#34;: &#34;pending&#34;' in page or '"status": "pending"' in page
+            # первая строка – короткое имя Maven: запроса OSV по ней не будет, и страница его не обещает
+            row = web.app.state.db.task_rows(web.app.state.db.current_task(pid)["id"])[0]
+            assert osv.query_for({**row, "component": row["name"]})[0] is None
+            hint = "вместо неё будет ответ OSV или причина, по которой его нет"
+            assert hint in page and "здесь будет ответ OSV" in page and "запросы к OSV делает само приложение" in page
+            assert "запросит" not in page and "само запрашивает OSV" not in page
+            web.client.post("/settings/language", data={"lang": "en"}, headers=ORIGIN)
+            page = preview(web, pid).text
+            assert "or the reason why there is none" in page and "will query OSV" not in page
+            assert "the application queries OSV itself" not in page
+            web.client.post("/settings/language", data={"lang": "ru"}, headers=ORIGIN)
             web.app.state.web.base = replace(base, osv_url="")
             page = preview(web, pid).text
             assert "выключен (OSV_URL=off)" in page and "pending" not in page

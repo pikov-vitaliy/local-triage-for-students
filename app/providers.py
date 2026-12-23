@@ -459,7 +459,8 @@ def read_form(form: Any, profile: Mapping[str, Any] | None, fixed: bool = False)
         try:
             check_address(values["base_url"], values["trust"], values["kind"])
         except LlmError as e:
-            errors["base_url"] = str(e)
+            from app.run_errors import shown_error
+            errors["base_url"] = shown_error(str(e))  # текст LlmError – русский канонический, показ – на языке интерфейса
     chat_gen: dict[str, Any] = {}
     if chat:
         field_name, labels = RESPONSE_FIELDS[values["kind"]]

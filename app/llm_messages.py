@@ -14,7 +14,10 @@ API чат-завершений (адреса по классу доверия, 
   * рассуждение (`thinking`, `reasoning_effort`) не передаётся; входящие блоки thinking текста не дают и
     воспроизводятся при следующем ходе; неподдерживаемые блоки – известная ошибка;
   * `/models` недоступен (404/405/501) – сервер считается живым, список – из резервного имени модели
-    (fallback_model: из формы, профиля или снимка); 401/403 – ошибка ключа как есть.
+    (fallback_model: из формы, профиля или снимка); 401/403 – ошибка ключа как есть;
+  * `/models` отдаёт список страницами: вторая запрашивается, когда нужен весь список (full_list) или модели
+    fallback_model нет на первой. Список остался неполным – этой модели в нём пометка source = "unlisted":
+    не подтверждена, а не отсутствует.
 """
 
 from __future__ import annotations
@@ -25,7 +28,9 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from app import i18n
-from app.llm import RAW_KEEP, LlmError, answer_schema, check_answer, estimate_tokens, extract_answer, retry_message
+from app.i18n import N_
+from app.llm import (RAW_KEEP, LlmError, SendNotAllowed, answer_schema, check_answer, estimate_tokens, extract_answer,
+                     retry_message)
 from app.llm_chat import (MAX_SENDS, ChatCompletionsClient, TurnResult, _scrub_error, _scrub_value, message_tokens,
                           track_sent, tracked, usage_stats)
 from app.models import LlmStats
@@ -36,12 +41,27 @@ RETRY_STATUSES = (429, 500, 503, 529)  # 529 overloaded_error – как 429 (о
 MODELS_UNAVAILABLE = (404, 405, 501)  # /models у шлюза нет – список из резервного имени (п. 2.7 плана)
 STOP_MAP = {"end_turn": "stop", "stop_sequence": "stop", "tool_use": "tool_calls", "max_tokens": "length"}
 KNOWN_STOP_ERRORS = {
-    "refusal": ("refusal", "модель отказалась отвечать (stop_reason refusal)"),
-    "pause_turn": ("pause_turn", "провайдер прервал ход (stop_reason pause_turn): серверные инструменты не "
-                                 "поддерживаются"),
-    "model_context_window_exceeded": ("context_window", "запрос не поместился в окно модели (stop_reason "
-                                                        "model_context_window_exceeded)"),
+    "refusal": ("refusal", N_("модель отказалась отвечать (stop_reason refusal)")),
+    "pause_turn": ("pause_turn", N_("провайдер прервал ход (stop_reason pause_turn): серверные инструменты не "
+                                    "поддерживаются")),
+    "model_context_window_exceeded": ("context_window", N_("запрос не поместился в окно модели (stop_reason "
+                                                           "model_context_window_exceeded)")),
 }
+# Тексты этого клиента для показа на языке интерфейса (run_errors.client_texts); сверяет tests/test_shown_errors.py
+SHOWN_TEXTS = (
+    N_("Ответ сервера – не объект: ответ не по протоколу Messages API."),
+    N_("В ответе сервера нет списка блоков content: ответ не по протоколу Messages API."),
+    N_("В списке блоков ответа есть элемент, который не является блоком: ответ не по протоколу Messages API."),
+    N_("Ответ содержит неподдерживаемый блок «{block}»: такие ответы приложение не разбирает."),
+    N_("Текстовый блок ответа без строки text: ответ не по протоколу Messages API."),
+    N_("Неизвестная причина завершения ответа: «{stop}» – ответ не принят."),
+    N_("Вызов инструмента без id, имени или объекта аргументов: ответ не принят."),
+    N_("Повторный идентификатор вызова инструмента «{call}»: ответ не принят."),
+    N_("Модель вызвала инструмент, которого нет в запросе: {names} – ответ не принят."),
+    N_("Сообщение с ролью «{role}» протоколу Messages API не передаётся."),
+    N_("Список моделей у этого сервера недоступен, а имя модели не задано: укажите имя модели в профиле."),
+    N_("Выгрузка модели у провайдера по Messages API не поддерживается."),
+)
 ASSISTANT_BLOCKS = ("text", "tool_use", "thinking", "redacted_thinking")
 ANSWER_TOOL = "answer"
 
@@ -176,6 +196,8 @@ class MessagesClient(ChatCompletionsClient):
         self.protocol_name = "Messages API"
         self.fallback_model = ""  # имя модели из формы, профиля или снимка – список при недоступном /models
         self.models_unavailable = False  # последний запрос /models ответил 404/405/501
+        self.full_list = True  # нужен весь список (выбор модели); False – только сверка fallback_model со списком
+        self.models_more = False  # последний список /models получен не целиком
 
     def protocol_headers(self) -> dict[str, str]:
         return {"anthropic-version": API_VERSION}
@@ -183,29 +205,57 @@ class MessagesClient(ChatCompletionsClient):
     # ---------------------------------------------------------------- сведения о сервере
 
     def _models(self) -> list[dict[str, Any]]:
+        wanted = str(self.fallback_model or "").strip()
+        self.models_more = False
         try:
-            data = self._request("/models")
+            more, models = self._models_page("/models")
         except LlmError as e:
             if e.status in MODELS_UNAVAILABLE:
                 self.models_unavailable = True
-                name = str(self.fallback_model or "").strip()
-                if not name:
+                if not wanted:
                     raise LlmError("Список моделей у этого сервера недоступен, а имя модели не задано: укажите имя "
                                    "модели в профиле.", status=e.status) from None
-                return [{"id": name, "source": "profile"}]
+                return [{"id": wanted, "source": "profile"}]
             raise
+        names = {item["id"].strip() for item in models}
+        if more and (self.full_list or (wanted and wanted not in names)):
+            more, added = self._rest_of_models(names)
+            models = models + added
+            names |= {item["id"].strip() for item in added}
+        self.models_more = more
+        if more and wanted and wanted not in names:
+            return [*models, {"id": wanted, "source": "unlisted"}]
+        return models
+
+    def _rest_of_models(self, known: set[str]) -> tuple[bool, list[dict[str, Any]]]:
+        """Продолжение списка: (остался ли он неполным, модели, которых не было на первой странице). Без limit сервер отдаёт
+        первые 20 моделей, больше 1000 – ни при каком. Сбой или ответ без новых моделей первую страницу не отменяет."""
+        rejected = self.models_rejected
+        try:
+            more, models = self._models_page("/models?limit=1000")
+        except SendNotAllowed:
+            raise
+        except LlmError:
+            return True, []
+        self.models_rejected += rejected
+        added = [item for item in models if item["id"].strip() not in known]
+        return more or not added, added
+
+    def _models_page(self, path: str) -> tuple[bool, list[dict[str, Any]]]:
+        """(есть ли продолжение списка, модели этого ответа)."""
+        data = self._request(path)
         self.models_unavailable = False
         items = data.get("data") if isinstance(data, dict) else None
         if not isinstance(items, list):
             raise LlmError(f"В ответе /models нет списка моделей: по адресу {self.check_url()}, похоже, не Messages API.")
-        return [item for item in items if isinstance(item, dict) and str(item.get("id") or "").strip()]
+        return data.get("has_more") is True, self._named(items)
 
     @tracked
     def version(self) -> str:
         models = self._models_once()
         if self.models_unavailable:
             return i18n._("Messages API, список моделей недоступен – имя из профиля")
-        return i18n._("Messages API, моделей: {n}", n=len(models))
+        return i18n._("Messages API, моделей: {n}", n=sum(1 for m in models if m.get("source") != "unlisted"))
 
     @tracked
     def list_models(self) -> list[dict[str, Any]]:
@@ -362,14 +412,15 @@ class MessagesClient(ChatCompletionsClient):
                             parsed = json.loads(answers[0]["function"]["arguments"])
                             obj = parsed if isinstance(parsed, dict) else None
                             if obj is None:
-                                problems = ["аргумент инструмента answer – не объект"]
+                                problems = [N_("аргумент инструмента answer – не объект")]
                         else:
-                            problems = ["ответ нужен вызовом инструмента answer, а не текстом"
-                                        if not calls else "вызван не тот инструмент: нужен answer"]
+                            problems = [N_("ответ нужен вызовом инструмента answer, а не текстом")
+                                        if not calls else N_("вызван не тот инструмент: нужен answer")]
                     else:
                         obj, why = extract_answer(content, [*fields, *required])
                         if obj is None:
-                            problems = [why or ("пустой ответ" if not content.strip() else "в ответе нет объекта JSON")]
+                            problems = [why or (N_("пустой ответ") if not content.strip() else
+                                                N_("в ответе нет объекта JSON"))]
                     if obj is not None and not problems:
                         obj, problems = check_answer(obj, required, enums, types)
                         if not problems and validate is not None:

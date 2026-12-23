@@ -1,0 +1,14 @@
+{
+ "«Отброшено» – находки анализаторов, которые не вошли в выгрузку примера, по причинам. Когда на одну строку кода указывают несколько правил или анализаторов, в выгрузке остаётся одна находка.": "\"Dropped\" counts the analyzer findings left out of the example export, by reason. When several rules or analyzers point to the same line of code, the export keeps one finding.",
+ "Отброшено": "Dropped",
+ "вендорские и собранные файлы": "vendored and built files",
+ "вне кодовых баз примера": "outside the example codebases",
+ "лицензии": "licences",
+ "нет данных о лицензиях экосистемы": "no licence data for the ecosystem",
+ "повтор той же строки": "same line repeated",
+ "псевдопакет Go (stdlib, toolchain)": "Go pseudo-package (stdlib, toolchain)",
+ "сведений нет": "no data",
+ "сведений нет: выгрузка поставляется с приложением": "no data: the export ships with the app",
+ "сверх предела": "over the limit",
+ "тесты": "tests"
+}

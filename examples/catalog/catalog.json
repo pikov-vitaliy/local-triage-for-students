@@ -661,7 +661,8 @@
     "compliance": 0,
     "dropped": {
      "licenses": {
-      "нет данных о лицензиях экосистемы": 1,
+      "нет данных о лицензиях экосистемы": 0,
+      "псевдопакет Go (stdlib, toolchain)": 1,
       "сверх предела": 0
      },
      "sast": {
@@ -862,7 +863,8 @@
     "compliance": 30,
     "dropped": {
      "licenses": {
-      "нет данных о лицензиях экосистемы": 2,
+      "нет данных о лицензиях экосистемы": 0,
+      "псевдопакет Go (stdlib, toolchain)": 2,
       "сверх предела": 15
      },
      "sast": {
@@ -966,6 +968,164 @@
     "unpacked_bytes": 8840688
    },
    "title": "OWASP crAPI"
+  },
+  {
+   "codebases": [
+    {
+     "languages": "C",
+     "name": "vulnserver",
+     "path": ""
+    }
+   ],
+   "cwe": [
+    "120",
+    "170",
+    "401",
+    "787"
+   ],
+   "description": "Небольшой сетевой сервер на C для Windows с намеренными переполнениями буфера. Сторонних компонентов нет: списки SCA и лицензий пустые.",
+   "excluded_manifests": [],
+   "excluded_modules": [],
+   "expected_missing": [],
+   "export": {
+    "compliance": 0,
+    "dropped": {
+     "licenses": {
+      "нет данных о лицензиях экосистемы": 0,
+      "сверх предела": 0
+     },
+     "sast": {
+      "вендорские и собранные файлы": 0,
+      "повтор той же строки": 9,
+      "сверх предела": 0,
+      "тесты": 0
+     },
+     "sca": {
+      "псевдопакет Go (stdlib, toolchain)": 0,
+      "сверх предела": 0
+     }
+    },
+    "file": "vulnserver/export.xlsx",
+    "osv_date": "2026-12-22",
+    "sast": 31,
+    "sca": 0,
+    "sha256": "78b030c4799d57578f6317fd05250664c8184427df9551054837a4ddee3c3b4c",
+    "start_id": 9110001,
+    "tools": {
+     "bandit": "Bandit 1.8.6",
+     "gosec": "gosec 2.22.10",
+     "osv-scanner": "OSV-Scanner 2.2.4",
+     "semgrep": "Semgrep CE 1.181.1, учебные правила examples/rules"
+    }
+   },
+   "id": "vulnserver",
+   "languages": [
+    "C"
+   ],
+   "level": "начальный",
+   "number": 11,
+   "sca_inputs": [],
+   "source": {
+    "archive_bytes": 19787,
+    "archive_url": "https://codeload.github.com/stephenbradshaw/vulnserver/tar.gz/bbfc3a995bc9b8b0d1b350990fa328d5435c67d5",
+    "commit": "bbfc3a995bc9b8b0d1b350990fa328d5435c67d5",
+    "commit_date": "2020-10-09T00:40:04Z",
+    "files": 7,
+    "license": "BSD-3-Clause",
+    "max_dirpath": 0,
+    "max_relpath": 14,
+    "repo_url": "https://github.com/stephenbradshaw/vulnserver",
+    "tar_bytes": 81920,
+    "tree_sha256": "85022d1a4b5b3cb9c5f29313d4a036cdb03a1eaab3cd55b52e32bcceeebe6a82",
+    "unpacked_bytes": 66082
+   },
+   "title": "Vulnserver"
+  },
+  {
+   "codebases": [
+    {
+     "languages": "C++",
+     "name": "exploit-me",
+     "path": ""
+    }
+   ],
+   "cwe": [
+    "22",
+    "78",
+    "120",
+    "129",
+    "131",
+    "134",
+    "170",
+    "197",
+    "367",
+    "377",
+    "401",
+    "416",
+    "787",
+    "789",
+    "798",
+    "807",
+    "843",
+    "1079"
+   ],
+   "description": "Учебная программа на C++ для Linux на ARM, один уровень – одна ошибка: переполнения, строка формата, внедрение команд, работа с памятью. Сторонних компонентов нет: списки SCA и лицензий пустые.",
+   "excluded_manifests": [],
+   "excluded_modules": [],
+   "expected_missing": [],
+   "export": {
+    "compliance": 0,
+    "dropped": {
+     "licenses": {
+      "нет данных о лицензиях экосистемы": 0,
+      "сверх предела": 0
+     },
+     "sast": {
+      "вендорские и собранные файлы": 0,
+      "повтор той же строки": 4,
+      "сверх предела": 0,
+      "тесты": 0
+     },
+     "sca": {
+      "псевдопакет Go (stdlib, toolchain)": 0,
+      "сверх предела": 0
+     }
+    },
+    "file": "exploit-me/export.xlsx",
+    "osv_date": "2026-12-22",
+    "sast": 51,
+    "sca": 0,
+    "sha256": "32fe6c68fc4c8e3d2105082ece27d6ae5e2edacc0ce3fbbd2807a44e44678415",
+    "start_id": 9120001,
+    "tools": {
+     "bandit": "Bandit 1.8.6",
+     "gosec": "gosec 2.22.10",
+     "osv-scanner": "OSV-Scanner 2.2.4",
+     "semgrep": "Semgrep CE 1.181.1, учебные правила examples/rules"
+    }
+   },
+   "id": "exploit-me",
+   "languages": [
+    "C++"
+   ],
+   "level": "средний",
+   "number": 12,
+   "sca_inputs": [],
+   "source": {
+    "archive_bytes": 763087,
+    "archive_url": "https://codeload.github.com/bkerler/exploit_me/tar.gz/3221bc691c110942439a35e27ebc46ceb5101223",
+    "commit": "3221bc691c110942439a35e27ebc46ceb5101223",
+    "commit_date": "2026-11-20T09:53:21Z",
+    "files": 17,
+    "license": "MIT",
+    "max_dirpath": 13,
+    "max_relpath": 23,
+    "repo_url": "https://github.com/bkerler/exploit_me",
+    "tar_bytes": 1904640,
+    "tree_sha256": "31ff15cd00d28abe275d84641a7c38edd1af06a2b749f4ef8933891a10054f1e",
+    "unpacked_bytes": 1876179
+   },
+   "title": "exploit_me"
   }
  ],
  "schema": 1,

@@ -1,6 +1,5 @@
 {
- "В тексте дефекта нет одной строки «Обновление … до версии …»: версия в служебном блоке Hub оставлена как есть, она может расходиться с рекомендацией.": "The defect text has no single line \"Update … to version …\": the version in the Hub service block is left as is and may differ from the recommendation.",
- "В служебном блоке Hub есть версия со сложной разметкой, она не заменена: {values}. Проверьте её в предпросмотре.": "The Hub service block has a version with complex markup, it was not replaced: {values}. Check it in the preview.",
+ "В служебном блоке Hub не заменена версия: {values}. Рядом с ней другой текст или сложная разметка. Проверьте её в предпросмотре.": "A version in the Hub service block was not replaced: {values}. There is other text next to it or its markup is complex. Check it in the preview.",
  "сверка: в Hub другой статус, комментарий или срок – проверьте находку в Hub": "verification: Hub has a different status, comment or expiry date - check the finding in Hub",
  "сверка не удалась: чтение статуса из Hub не выполнено – сверьте ещё раз": "verification failed: the status could not be read from Hub - verify again",
  "сверено чтением: статус в Hub совпал с отправленным": "verified by reading: the Hub status matches what was sent",

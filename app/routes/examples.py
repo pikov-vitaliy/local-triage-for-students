@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app import examples, i18n
 from app.hub_import import ImportFailure, parse_workbook
+from app.llm_net import in_container
 from app.logsafe import log_failure
 from app.routes.common import db_of, project_or_404, redirect, register_messages, render, settings_of
 from app.routes.projects import _IMPORT_SLOT, IMPORT_BUSY, make_demo, store_import, unique_name
@@ -34,7 +35,12 @@ register_messages({
     "project_example": "Проект из примера создан: выгрузка загружена, кодовые базы связаны с папками примера. "
                        "Запустите триаж или разбирайте находки сами.",
     "example_mapping": "Соответствия кодовых баз примера восстановлены.",
-    "examples_profile": "Профиль для примеров сохранён. Он назначается проектам, которые создаются из каталога.",
+    "examples_profile": "Профиль для примеров сохранён. Он назначается новым проектам из каталога, кроме Demo Library: она "
+                        "работает с профилем по умолчанию.",
+    "examples_profile_unused": "Профиль для примеров сохранён, но сейчас он не назначается: новые проекты из каталога "
+                               "получат профиль по умолчанию. Причина – ниже, в блоке «Начало работы».",
+    "examples_profile_cleared": "Профиль для примеров больше не выбран: новые проекты из каталога получат профиль по "
+                                "умолчанию.",
     "project_example_profile": "Проект из примера создан, профиль для примеров назначен проекту.",
     "project_example_noprofile_deleted": "Проект из примера создан, но профиль для примеров не назначен: выбранный "
                                          "профиль удалён. Проект разбирает профиль по умолчанию.",
@@ -139,6 +145,23 @@ def is_catalog_project(db, project_id: int) -> bool:
 
 # ============================================================================ страницы
 
+def dropped_view(export: dict | None) -> list[dict]:
+    """Сколько находок анализаторов не вошло в выгрузку примера (export.dropped каталога, бэклог 161): по практикам, причины –
+    от частых к редким, нулевые не перечисляются. total None – сведений нет: это не то же, что ноль. Пусто – в каталоге нет
+    сведений ни по одной практике."""
+    groups = export.get("dropped") if isinstance(export, dict) else None
+    if not isinstance(groups, dict) or not groups:
+        return []
+    view = []
+    for key, label in (("sast", "SAST"), ("sca", "SCA"), ("licenses", i18n._("лицензии"))):
+        counts = groups.get(key)
+        known = isinstance(counts, dict) and bool(counts) and all(type(n) is int and n >= 0 for n in counts.values())
+        reasons = sorted(((reason, n) for reason, n in counts.items() if n), key=lambda r: (-r[1], r[0])) if known else []
+        view.append({"label": label, "total": sum(n for _, n in reasons) if known else None,
+                     "reasons": [{"text": i18n._(reason), "count": n} for reason, n in reasons]})
+    return view
+
+
 def cards(request: Request) -> list[dict]:
     settings = settings_of(request)
     db = db_of(request)
@@ -151,7 +174,7 @@ def cards(request: Request) -> list[dict]:
         usable = [f for f in folders if isinstance((examples.read_marker(f) or {}).get("lines"), dict)]
         folder = (examples.examples_root(settings.repos_root) / link["folder"] if link and link.get("folder")
                   else (usable or folders or [None])[0])
-        result.append({"entry": entry, "state": state, "link": link,
+        result.append({"entry": entry, "state": state, "link": link, "dropped": dropped_view(entry.get("export")),
                        "folder": str(folder) if folder else "",
                        "folder_missing": bool(folder) and not Path(folder).is_dir(),
                        "command": i18n._("python -m app.examples fetch {id} --repos-root <корень клонов>",
@@ -159,10 +182,32 @@ def cards(request: Request) -> list[dict]:
     return result
 
 
+def stand_facts(request: Request) -> dict:
+    """Адрес, порт и папки этой установки для раздела справки «Документация и сведения о стенде». Адрес – тот, по
+    которому открыта страница: в Docker порт на компьютере приложению неизвестен. Папки стенда npm раскладывает
+    npm/lib/supervisor.js: данные приложения и журналы лежат рядом в служебной папке."""
+    settings = settings_of(request)
+    base = request.base_url
+    npm = settings.stand == "npm"
+    home = settings.data_dir.parent
+    code = settings.repos_root_host or str(settings.repos_root)
+    return {"address": str(base), "port": base.port or (443 if base.scheme == "https" else 80),
+            "code": shown_path(code), "examples": shown_path(f"{code}/{examples.EXAMPLES_FOLDER}"),
+            "examples_host": examples.HOST, "home": shown_path(home) if npm else "",
+            "logs": shown_path(home / "logs") if npm else "", "data": str(settings.data_dir),
+            "docker": not npm and in_container()}
+
+
+def shown_path(path: Path | str) -> str:
+    """Путь на компьютере с разделителями его системы: диск Windows – с обратной чертой, прочее – как есть."""
+    text = str(path)
+    return text.replace("/", "\\") if re.match(r"[A-Za-z]:[\\/]", text) else text
+
+
 @router.get("/help", response_class=HTMLResponse)
 def help_page(request: Request):
     """Справка стенда с оглавлением и глоссарием; из шапки открывается в новой вкладке."""
-    return render(request, "help.html", {})
+    return render(request, "help.html", {"stand": stand_facts(request)})
 
 
 @router.get("/examples", response_class=HTMLResponse)
@@ -592,6 +637,8 @@ def example_reason(db, project_id: int, root: str | None = None) -> str:
 @router.post("/examples/profile")
 async def save_examples_profile(request: Request):
     """«Профиль для примеров»: включённый профиль или пусто (снять)."""
+    from app.executors import code_profile_fits
+
     form = await request.form(max_fields=4, max_files=0)
     raw = str(form.get("provider_id") or "").strip()
     db = db_of(request)
@@ -599,12 +646,14 @@ async def save_examples_profile(request: Request):
     def apply():
         if not raw:
             db.set_settings({PROFILE_KEY: None})
-            return redirect("/examples?ok=examples_profile")
+            return redirect("/examples?ok=examples_profile_cleared")
         profile = db.get_provider(int(raw)) if raw.isdigit() else None
         if profile is None or not profile.get("enabled"):
             return redirect(f"/examples?error={_q(i18n._('Профиль для примеров: выберите включённый профиль.'))}")
         db.set_settings({PROFILE_KEY: int(profile["id"])})
-        return redirect("/examples?ok=examples_profile")
+        # отметку «код не секретный» проект примера получает при создании: внешнему профилю мешает только выключенный доступ
+        fits = code_profile_fits(profile, {"external_allowed": 1}) and (profile["trust"] != "external" or external_on())
+        return redirect("/examples?ok=" + ("examples_profile" if fits else "examples_profile_unused"))
 
     return await run_in_threadpool(apply)
 
@@ -659,6 +708,7 @@ def start_panel(request: Request) -> dict:
     db = db_of(request)
     profiles = [p for p in db.list_providers() if p["enabled"]]
     chosen, state = examples_profile_state(db)
+    demo = " " + i18n._("Demo Library работает с профилем по умолчанию; сменить его можно в «Параметрах проекта».")
     trust = str((chosen or {}).get("trust") or "")
     if state == "none":
         from app.routes.common import profile_for
@@ -677,31 +727,41 @@ def start_panel(request: Request) -> dict:
         research = (i18n._("Исследование компонентов – через этот же профиль.") if research_profile_ok(chosen) else
                     i18n._("Исследование компонентов – {mode}: в профиле не включено назначение «исследование».",
                            mode=common_research(request)))
-        mode = i18n._("Профиль «{name}» – модель в интернете: проекты десяти скачиваемых примеров получают отметку "
+        mode = i18n._("Профиль «{name}» – модель в интернете: проекты скачиваемых примеров получают отметку "
                       "«код не секретный» при создании, и профиль назначается сразу; Demo Library – тоже с отметкой. "
-                      "{research}", name=chosen['name'], research=research)
+                      "{research}", name=chosen['name'], research=research) + demo
     elif code_profile_fits(chosen, {"external_allowed": 0}):
         # сервер API чат-завершений с назначением «исследование» назначается проекту и для исследования
         # (apply_examples_profile)
         research = (i18n._("через этот же профиль") if research_profile_ok(chosen) else common_research(request))
         if trust == "lan":
             mode = i18n._("Профиль «{name}» работает в локальной сети: назначается проекту сразу. Исследование "
-                          "компонентов – {research}.", name=chosen['name'], research=research)
+                          "компонентов – {research}.", name=chosen['name'], research=research) + demo
         else:
             mode = i18n._("Профиль «{name}» работает на этом компьютере: назначается проекту сразу. Исследование "
-                          "компонентов – {research}.", name=chosen['name'], research=research)
+                          "компонентов – {research}.", name=chosen['name'], research=research) + demo
     else:
         mode = i18n._("Профиль «{name}» не годится для разбора кода (Messages API в сети организации код не "
                       "разбирает): проекты из каталога получат профиль по умолчанию.", name=chosen['name'])
-    checks = []
+    checks, traffic = [], []
     if chosen is not None:
-        from app.routes.providers import check_state
+        from app.llm_link import last_request_view, link_view
+        from app.routes.providers import check_entry, check_state
         words = {"passed": i18n._("прошёл"), "failed": i18n._("не прошёл"),
                  "none": i18n._("не проверялся после последней правки профиля")}
         checks.append(i18n._("Пробный ответ: {state}", state=words[check_state(db, chosen, 'probe')]))
         if trust == "external":
             checks.append(i18n._("Проверка поиска: {state}", state=words[check_state(db, chosen, 'search')]))
-    return {"profiles": profiles, "chosen": chosen, "mode": mode, "checks": checks}
+            # связь и последний настоящий запрос – раздельно: успешная проверка не отменяет отказа в разборе
+            link = check_entry(db, chosen, "link")
+            view = link_view(chosen, link) if link else None
+            traffic.append({"id": "link", "tone": view["tone"] if view else "none", "at": view["at"] if view else "",
+                            "text": i18n._("Проверка связи: {result}", result=view["summary"]) if view else
+                            i18n._("Проверка связи: не проводилась после последней правки профиля")})
+            last = last_request_view(db, chosen["id"])
+            if last:
+                traffic.append({"id": "last-request", "tone": "ok" if last["ok"] else "err", **last})
+    return {"profiles": profiles, "chosen": chosen, "mode": mode, "checks": checks, "traffic": traffic}
 
 
 def start_background(settings) -> None:

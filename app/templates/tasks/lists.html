@@ -1,0 +1,57 @@
+{#- Два списка страницы «Задачи». Один и тот же шаблон для первой отрисовки и для опроса (/api/tasks/active?page=1). -#}
+{% macro run_facts(t) -%}
+<span>{{ _("Обработано {done} из {total}", done=t.done, total=t.total) }}</span>{% if t.failed %}<span>{{ _("ошибок {n}", n=t.failed) }}</span>{% endif %}
+{%- endmacro %}
+{% macro research_facts(t) -%}
+<span>{{ _("сохранено {saved} из {total}", saved=t.rows_saved, total=t.rows_total) }}</span>{% if t.rows_unchanged %}<span>{{ _("без изменений {n}", n=t.rows_unchanged) }}</span>{% endif %}{% if t.rows_failed %}<span>{{ _("не получено {n}", n=t.rows_failed) }}</span>{% endif %}{% if t.rows_unknown %}<span>{{ _("результат неизвестен {n}", n=t.rows_unknown) }}</span>{% endif %}
+{%- endmacro %}
+<section class="panel" aria-labelledby="tasks-now-title">
+  <h2 id="tasks-now-title">{{ _("Идут сейчас") }}</h2>
+  {% for name, source in tasks.sources.items() if not source.ok %}
+  <p class="callout callout-warn" data-source-failed="{{ name }}"><strong>{{ _("Не удалось прочитать: {title}.", title=source.title) }}</strong> {{ source.error }} {{ _("Задачи этого вида могут идти, но здесь их не видно. Остальные показаны.") }}</p>
+  {% endfor %}
+  {% if tasks.count %}
+  <ul class="task-list" role="list">
+  {% for source in tasks.sources.values() %}{% for t in source["items"] %}
+    <li class="task-row" data-task="{{ t.kind }}-{{ t.id }}">
+    {% if t.kind == "run" %}
+      <a class="task-name" href="{{ t.url }}">{{ _("Прогон №{id}", id=t.id) }} · {{ t.project_name }}</a><span class="state state-{{ t.state }}">{{ t.state_label }}</span>
+      <progress max="{{ t.total or 1 }}" value="{{ t.done }}" aria-label="{{ _("Обработано находок") }}"></progress>
+      <p class="task-facts dot-list">{{ run_facts(t) }}{% if t.eta_s is not none %}<span class="task-eta">{{ _("осталось ~{time}", time=t.eta_s|duration) }}</span>{% endif %}<span><span class="mono">{{ t.model }}</span></span></p>
+      {% if t.slow_text %}<p class="task-facts text-warn">{{ t.slow_text }}</p>{% endif %}
+    {% elif t.kind == "research" %}
+      <a class="task-name" href="{{ t.url }}">{{ _("Исследование компонентов №{id}", id=t.id) }} · {{ t.project_name }}</a><span class="state state-{{ t.state }}">{{ t.state_label }}</span>
+      <progress max="{{ t.rows_total or 1 }}" value="{{ t.rows_saved + t.rows_unchanged + t.rows_failed + t.rows_unknown }}" aria-label="{{ _("Обработано компонентов") }}"></progress>
+      <p class="task-facts dot-list">{{ research_facts(t) }}</p>
+    {% elif t.kind == "feed" %}
+      <a class="task-name" href="{{ t.url }}">{{ _("Загрузка справочника: {feed}", feed=t.label) }}</a><span class="state state-running">{{ _("идёт") }}</span>
+      <p class="task-facts dot-list"><span>{{ _("идёт {time}", time=t.elapsed_s|duration) }}</span><span><span class="mono">{{ t.filename }}</span></span></p>
+    {% else %}
+      <a class="task-name" href="{{ t.url }}">{{ _("Скачивание примера: {title}", title=t.title) }}</a><span class="state state-{{ "running" if t.state == "fetching" else "queued" }}">{{ t.state_label }}</span>
+    {% endif %}
+    </li>
+  {% endfor %}{% endfor %}
+  </ul>
+  {% elif not tasks.failed %}
+  <p class="empty" id="tasks-none">{{ _("Сейчас ничего не идёт.") }}</p>
+  {% endif %}
+</section>
+<section class="panel" aria-labelledby="tasks-recent-title">
+  <h2 id="tasks-recent-title">{{ _("Последние завершённые") }}</h2>
+  {% if recent_error %}<p class="callout callout-warn" data-source-failed="recent"><strong>{{ _("Завершённые задачи прочитать не удалось.") }}</strong> {{ recent_error }}</p>
+  {% elif recent %}
+  <ul class="task-list" role="list">
+  {% for t in recent %}
+    <li class="task-row" data-done="{{ t.kind }}-{{ t.id }}">
+    {% if t.kind == "run" %}
+      <a class="task-name" href="{{ t.url }}">{{ _("Прогон №{id}", id=t.id) }} · {{ t.project_name }}</a><span class="state state-{{ t.state }}">{{ t.state_label }}</span>
+      <p class="task-facts dot-list">{{ run_facts(t) }}<span><time datetime="{{ t.finished_at or "" }}">{{ t.finished_at|ts }}</time></span><span><a href="/journal/{{ t.id }}">{{ _("запись в «Журнале»") }}</a></span></p>
+    {% else %}
+      <a class="task-name" href="{{ t.url }}">{{ _("Исследование компонентов №{id}", id=t.id) }} · {{ t.project_name }}</a><span class="state state-{{ "done" if t.state == "done" else "stopped" }}">{{ t.state_label }}</span>
+      <p class="task-facts dot-list">{{ research_facts(t) }}<span><time datetime="{{ t.finished_at or "" }}">{{ t.finished_at|ts }}</time></span></p>
+    {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+  {% else %}<p class="empty">{{ _("Завершённых задач пока нет.") }}</p>{% endif %}
+</section>

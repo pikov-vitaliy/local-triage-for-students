@@ -286,11 +286,11 @@ def test_push_names_layout_only_difference():
 
 def test_set_marks_by_body_signature():
     from app.hub_text_scale import _mark_by_sig
-    assert _mark_by_sig({"entered_hub": 1, "entered_origin": "defect", "entered_decision_hash": "old"}, "new", "old")[
+    assert _mark_by_sig({"entered_hub": 1, "entered_origin": "defect", "entered_decision_hash": "old"}, {"new"}, {"old"})[
         "basis"] == "по прежнему тексту"
-    assert _mark_by_sig({"entered_hub": 1, "entered_origin": "manual", "entered_text_hash": "new"}, "new", "old")[
+    assert _mark_by_sig({"entered_hub": 1, "entered_origin": "manual", "entered_text_hash": "new"}, {"new"}, {"old"})[
         "basis"] == "по нынешнему тексту"
-    assert _mark_by_sig({"entered_hub": 0}, "new", "old") == {"entered": False, "origin": "", "basis": ""}
+    assert _mark_by_sig({"entered_hub": 0}, {"new"}, {"old"}) == {"entered": False, "origin": "", "basis": ""}
 
 
 def test_sca_note_keeps_blank_lines_and_prior_body_drops_them():

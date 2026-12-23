@@ -251,8 +251,9 @@ def test_external_run_keeps_the_dev39_502_path(web, external_loopback, retry_on_
         else:
             assert chats[0]["response_format"] == {"type": "json_object"}
         from app import i18n, run_errors
-        with i18n.use("en"):  # ошибка внешнего провайдера на английском – по-русски, как раньше (план, раздел 4.3)
-            assert "сбой шлюза провайдера" in run_errors.shown_error(first["error"])
+        with i18n.use("en"):  # причина: требование изменилось (план dev42, пункт 144) – перевод и у внешнего провайдера
+            shown = run_errors.shown_error(first["error"])
+            assert "HTTP 502" in shown and "provider gateway failure" in shown and not re.search("[А-Яа-яЁё]", shown)
 
 
 # ============================================================================ Messages API в сети и OSV – тексты dev39
@@ -366,18 +367,20 @@ def test_external_models_list_has_no_window(external_loopback):  # noqa: F811
         assert {m["context_length"] for m in chat_client(server.url).list_models()} == {None}
 
 
-def test_external_error_texts_are_shown_as_before_in_english():
-    """Шаблоны текстов своего сервера (app/llm_chat.SHOWN_TEXTS) тексты внешних провайдеров не узнают: на английском
-    ошибка внешнего провайдера показывается как раньше, подсказка паузы после неё переводится, как раньше; общий
-    шаблон «{ошибка} + пометка о неполных замерах» (triage.PARTIAL_TEXT) переводит только пометку."""
+def test_external_error_texts_are_shown_in_english():
+    """Ошибка внешнего провайдера переводится целиком вместе с подсказкой паузы и пометкой о неполных замерах; ответ
+    сервера – как пришёл. Причина: требование изменилось (план dev42, пункт 144), прежде эти тексты оставались
+    русскими."""
     from app import i18n, run_errors
     from app.triage import PARTIAL_NOTE, PAUSE_PROVIDER_NOTE
     base = "https://api.example.test/v1"
     bare = f"Сервер модели ({base}) ответил HTTP 502 на /chat/completions: сбой шлюза провайдера. Ответ сервера: upstream"
     plain = f"Сервер модели ({base}) ответил HTTP 503 на /chat/completions: сервер провайдера перегружен."
+    bare_en = f"The model server ({base}) answered HTTP 502 to /chat/completions: provider gateway failure. Server answer: upstream"
+    plain_en = f"The model server ({base}) answered HTTP 503 to /chat/completions: the provider server is overloaded."
     with i18n.use("en"):
-        assert run_errors.shown_error(bare) == bare
-        assert run_errors.shown_error(plain) == plain
+        assert run_errors.shown_error(bare) == bare_en
+        assert run_errors.shown_error(plain) == plain_en
         assert (run_errors.shown_error(f"{plain} {PAUSE_PROVIDER_NOTE}")
-                == f"{plain} {i18n.translate(PAUSE_PROVIDER_NOTE)}")
-        assert run_errors.shown_error(bare + PARTIAL_NOTE) == bare + i18n.translate(PARTIAL_NOTE)
+                == f"{plain_en} {i18n.translate(PAUSE_PROVIDER_NOTE)}")
+        assert run_errors.shown_error(bare + PARTIAL_NOTE) == bare_en + i18n.translate(PARTIAL_NOTE)

@@ -277,8 +277,7 @@ def test_footer_promises_the_computer_only_for_ollama(web, monkeypatch):  # noqa
     компьютера называется по адресу (приложение проверяет только адрес) – без обещания и без «или … или» подряд."""
     db = web.app.state.db
     footer = footer_of(web.client.get("/settings").text)
-    assert ("Код находок не покидает компьютер: модель работает в Ollama на этой машине, внешних запросов интерфейс не "
-            "делает.") in footer
+    assert "Код находок не покидает компьютер: модель работает в Ollama на этой машине.</span>" in footer
     chat = db.create_provider({"name": "Чат", "kind": "chat_completions", "trust": "local",
                                "base_url": "http://127.0.0.1:47831/v1", "enabled": 1})
     footer = footer_of(web.client.get("/settings").text)

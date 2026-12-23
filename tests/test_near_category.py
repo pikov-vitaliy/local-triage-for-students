@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 from app.db import Database
 from app.models import Finding
 from app.triage import order_findings
+from speed import within
 
 
 def sast(hub_id: str, line: int, file: str = "src/A.java", cwe=("CWE-89",), **fields) -> Finding:
@@ -95,6 +97,28 @@ def test_no_hint_for_findings_without_a_group(db):
     assert db.near_category(pid, sca.to_dict()) == ([], 0)
 
 
+def plan_conditions(db: Database, call) -> dict[str, str]:
+    """{индекс: условие поиска по нему} для подзапроса, который отбирает подсказку. План – у того самого запроса с теми же
+    значениями, который выполняет приложение: похожий запрос, написанный в тесте, пользуется другими индексами."""
+    sent, real = [], db._all
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(db, "_all", lambda sql, args=(): sent.append((sql, args)) or real(sql, args))
+        call()
+    assert len(sent) == 1, "подсказка – один запрос"
+    plan = json.loads(real("EXPLAIN (FORMAT JSON) " + sent[0][0], sent[0][1])[0]["QUERY PLAN"])
+    nodes, conditions, candidates = [(plan[0]["Plan"], False)], {}, 0
+    while nodes:
+        node, inside = nodes.pop()
+        candidates += node.get("Subplan Name") == "CTE cand"
+        inside = inside or node.get("Subplan Name") == "CTE cand"
+        nodes += [(child, inside) for child in node.get("Plans", [])]
+        if inside and "Index Name" in node:
+            conditions[node["Index Name"]] = node.get("Index Cond", "")
+    assert candidates == 1, "в плане есть отбор подсказки"
+    return conditions
+
+
+@pytest.mark.timing
 def test_query_plans_use_the_indexes_and_the_budget_holds(db):
     """20 000 находок SAST, почти все – одна категория и один отпечаток кода (худший случай для счётчика)."""
     pid = db.create_project("p")
@@ -102,27 +126,23 @@ def test_query_plans_use_the_indexes_and_the_budget_holds(db):
     db.save_import(pid, "a.xlsx", "xlsx", [], {}, [], order_findings(rows))
     with db._tx() as c:
         c.executemany("INSERT INTO cases(project_id, hub_id, case_hash, context_json, updated_at, code_cmp)"
-                      " VALUES (?, ?, 'h', '{}', '2026-10-23', 'Z')", [(pid, str(n)) for n in range(20000)])
+                      " VALUES (?, ?, 'h', '{}', '2026-10-23', ?)",
+                      [(pid, str(n), "Y" if n % 2000 == 0 else "Z") for n in range(20000)])  # Y – редкий отпечаток
     with db._tx() as c:
         c.execute("ANALYZE findings")
         c.execute("ANALYZE cases")
 
-    def plan_of(sql: str) -> str:
-        return " ".join(str(r["QUERY PLAN"]) for r in db._all("EXPLAIN " + sql))
-    plan = plan_of("SELECT f.id FROM findings f WHERE f.project_id = 1 AND f.g2_cat = 'a' AND f.g2_file = 'b'"
-                   " AND f.g2_line BETWEEN 1 AND 20")
-    assert "findings_by_near2" in plan, plan
-    plan_b = plan_of("SELECT c.hub_id FROM cases c WHERE c.project_id = 1 AND c.code_cmp = 'Z' AND c.hub_id = '7'")
-    assert "cases" in plan_b and "Seq Scan" not in plan_b, plan_b
-    plan_join = plan_of("SELECT f.id FROM cases c JOIN findings f ON f.project_id = c.project_id"
-                        " AND f.hub_id = c.hub_id WHERE c.project_id = 1 AND c.code_cmp = 'Z' AND f.g2_cat = 'x'"
-                        " AND f.kind = 'SAST' AND f.missing = 0 AND f.group_key2 <> 'k'")
-    assert "Index" in plan_join, plan_join
-    timings = []
-    for _ in range(5):
-        started = time.perf_counter()
-        found, total = db.near_category(pid, rows[0].to_dict(), "Z")
-        timings.append(time.perf_counter() - started)
+    conditions = plan_conditions(db, lambda: db.near_category(pid, rows[0].to_dict(), "Y"))
+    assert all(part in conditions.get("findings_by_near2", "") for part in ("md5(g2_cat) =", "md5(g2_file) =", "g2_line >=", "g2_line <=")), conditions
+    assert "code_cmp = 'Y'" in conditions.get("cases_by_cmp_hub", ""), conditions
+
+    def hint():
+        return db.near_category(pid, rows[0].to_dict(), "Z")
+
+    def slowed():
+        time.sleep(0.06)
+        return hint()
+    found, total = within(0.05, hint)  # бюджет ADR – 50 мс (замер 23.10 – 29 мс)
     assert len(found) == 20 and total > 1000
-    # бюджет ADR – 50 мс (замер 23.10 – 29 мс): лучший из пяти замеров, чтобы разовая занятость машины не мешала
-    assert min(timings) < 0.05, f"подсказка за {min(timings):.3f} с"
+    with pytest.raises(AssertionError, match="при пределе 0.05 с"):  # замедление на 60 мс проверка обязана заметить
+        within(0.05, slowed, sleep=lambda seconds: None)

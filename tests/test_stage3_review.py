@@ -251,14 +251,20 @@ def test_e2e_run_without_executed_checks_is_a_failure(monkeypatch):
     spec.loader.exec_module(module)
     sys.modules.pop("e2e_conftest_probe", None)
 
-    def session(e2e: bool, status: int = 0):
-        config = SimpleNamespace(getoption=lambda name: e2e,
+    def session(e2e: bool, status: int = 0, listing: bool = False, part: bool = False):
+        config = SimpleNamespace(getoption=lambda name: {"--e2e": e2e, "--part": part}[name], option=SimpleNamespace(collectonly=listing),
                                  pluginmanager=SimpleNamespace(get_plugin=lambda name: None))
         return SimpleNamespace(config=config, exitstatus=status)
 
     skipped_all = session(True)
     module.pytest_sessionfinish(skipped_all, 0)
     assert skipped_all.exitstatus == pytest.ExitCode.TESTS_FAILED
+    listed = session(True, listing=True)
+    module.pytest_sessionfinish(listed, 0)
+    assert listed.exitstatus == 0  # перечень проверок (--collect-only) – не запуск
+    part = session(True, part=True)
+    module.pytest_sessionfinish(part, 0)
+    assert part.exitstatus == 0  # часть параллельного запуска: выполненное сверяет scripts/run_tests.py по всем частям
     plain = session(False)
     module.pytest_sessionfinish(plain, 0)
     assert plain.exitstatus == 0  # без --e2e пропуск проверок в браузере – норма

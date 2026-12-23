@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterable
+from dataclasses import replace as with_values
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -19,7 +20,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from app import (__version__, ask, defect, defect_drafts, hub_defects, hub_onboarding, hub_state, i18n, mask_display,
+from app import (__version__, answer_language, ask, defect, defect_drafts, hub_defects, hub_onboarding, hub_state, i18n, mask_display,
                  worklists)
 from app.config import VERDICTS
 from app.context import (build_context, display_context, export_fragment_scope, export_fragment_shift,
@@ -40,6 +41,7 @@ from app.routes.common import (COUNT, MAX_NAME, CommentNeedsCheck, client_of, co
                                profile_for, render, runner_of, settings_of, web_of)
 from app.routes.feeds import store_of
 from app.run_errors import shown_error
+from app.tasks import card_wait
 from app.triage import (CONTEXT_CHARS, MIN_CONTEXT_CHARS, TriageError, case_hash, current_code, repo_dir_for,
                         snapshot_code, source_codebases)
 from app.view import DECISION_LABELS, KIND_LABELS, VERDICT_LABELS, fmt_ts, missing_line_refs, review_json
@@ -63,7 +65,7 @@ STALE_MESSAGES = i18n.Labels({
     "code": "Код находки в клоне изменился, пока карточка была открыта (правки в рабочей копии или git pull). "
             "Решение не сохранено: посмотрите код ещё раз.",
     "stale_verdict": "Код изменился после разбора – согласиться с прежним ответом нельзя: "
-                     "разберите находку заново или выберите «Не согласен»",
+                     "разберите находку заново или примите решение сами по текущему коду",
     "number": "Номер дефекта изменили в другой вкладке, пока карточка была открыта: номер не перезаписан. "
               "Обновите карточку и проверьте номер.",
 })
@@ -1684,6 +1686,9 @@ def finding_view(request: Request, project: dict, row: dict, selection: dict[str
     return {
         "project": project, "row": row, "f": f, "ctx": ctx, "code_rows": code_rows, "shown_lines": shown,
         "verdict": verdict, "verdict_meta": verdict_row, "review": review, "decision": decision,
+        # бэклог 152: только пометка; комментарий модели, скрытый из-за указаний в коде, языка не определяет
+        "answer_other_language": answer_language.other_language(
+            with_values(verdict, raw=verdict_row["raw"]) if verdict_row else None, i18n.current()),
         "final_verdict": final_verdict, "comment": comment, "model_comment": model_comment,
         "model_comment_for": model_comment_for, "target_hidden": target_line_hidden(f, ctx),
         "reviewed_checked": reviewed_checked, "is_draft": draft is not None,
@@ -1757,7 +1762,7 @@ def finding_view(request: Request, project: dict, row: dict, selection: dict[str
         "review_revision": int(review["revision"]) if review else 0,
         "code_hash": code_hash, "code_chars": code_chars,
         # объяснение для человека: версия ответа модели, уверенность словами
-        "is_v3": bool(verdict and (verdict.why or verdict.what_code_does or verdict.check_by_eye or verdict.terms)),
+        "is_v3": verdict is not None and mask_display.stepwise(verdict),
         "confidence_words": confidence_label(verdict.confidence) if verdict else "",
         "comment_for": comment_for, "comment_stale": comment_stale, "verdict_changed": verdict_changed,
         "verdict_disagrees": verdict_disagrees, "model_history": model_history,
@@ -1779,7 +1784,7 @@ def finding_view(request: Request, project: dict, row: dict, selection: dict[str
         "ask_profile_external": str(((verdict_profile or project_profile) or {}).get("trust") or "") == "external",
         "ask_profile_name": str(((verdict_profile or project_profile) or {}).get("name") or ""),
         **ask_busy_flags(db, settings_of(request), pid, (case or {}).get("verdict_id") if sast else None),
-        "pending_run": pending_run_for(db, pid, f.hub_id) if sast else None,
+        "pending_run": card_wait(runner_of(request), db, pending_run_for(db, pid, f.hub_id), f.hub_id) if sast else None,
         "prompt_version": PROMPT_VERSION, "short_explanation_versions": SHORT_EXPLANATION_VERSIONS,
         "entered": bool(review and review.get("entered_hub")),
         # что изменилось в тексте после отметки (О8): None – отметка до 0.9.9, состав неизвестен
@@ -2082,7 +2087,7 @@ def finding_state(request: Request, project_id: int, finding_id: int):
     case = db.get_case(project_id, row["hub_id"])
     pending = pending_run_for(db, project_id, row["hub_id"])
     return {"verdict_id": case["verdict_id"] if case and case.get("verdict_id") else None,
-            "pending_run": pending, "review": review_json(db.get_review(project_id, row["hub_id"])),
+            "pending_run": card_wait(runner_of(request), db, pending, row["hub_id"]), "review": review_json(db.get_review(project_id, row["hub_id"])),
             **ask_busy_flags(db, settings_of(request), project_id, case.get("verdict_id") if case else None),
             "done": pending is None, "reload": pending is None}
 
@@ -2156,8 +2161,8 @@ async def save_review(request: Request, project_id: int, finding_id: int):
             raise ReviewRejected(i18n._(NEED_VERDICT))
         if decision == "agree":
             if model_verdict is None:
-                raise HTTPException(status_code=400, detail=i18n._("«Согласен» можно выбрать, только когда есть "
-                                                                   "вердикт модели."))
+                raise HTTPException(status_code=400, detail=i18n._("Вердикта модели нет: выберите «Ложное срабатывание», "
+                                                                   "«Подтверждаю дефект» или «Отложить»."))
             if code["stale_verdict"]:
                 raise StaleReview(i18n._("код изменился после разбора"), "stale_verdict")
             chosen = model_verdict["verdict"]
@@ -2803,7 +2808,7 @@ async def release_defect_number(request: Request, project_id: int, finding_id: i
 
 @router.post("/projects/{project_id}/findings/{finding_id}/ask")
 async def ask_model(request: Request, project_id: int, finding_id: int):
-    """«Спросить модель»: вопрос по находке и ответ локальной модели (app/ask.py). Ответ ждёт модели – до
+    """«Спросить модель»: вопрос по находке и ответ модели (app/ask.py). Ответ ждёт модели – до
     нескольких минут на медленной модели; вопрос и ответ сохраняются, даже если человек ушёл со страницы."""
     form = await request.form()
     question = str(form.get("question") or "")[:ask.MAX_QUESTION * 2]

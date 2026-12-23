@@ -24,7 +24,7 @@
 <div class="page-head">
   <div>
     <h1 data-section="{{ _("Компоненты") }}">{{ _("Исследование компонентов") }}</h1>
-    <p class="page-sub">{{ _("Версии, поддержка и публичные уязвимости компонентов из текущей выгрузки. Решение всегда принимает оператор. Решение по компоненту – общее для версии; решения по отдельным находкам SCA принимаются в их карточках и здесь не показываются.") }}</p>
+    <p class="page-sub">{{ _("Здесь выясняют, что известно о версии компонента, и решают, что с ней делать. Решения по отдельным находкам – на вкладке SCA.") }}</p>
   </div>
   <div class="page-actions">
     <a class="btn" href="/projects/{{ pid }}/components/report?format=md" download>{{ icon("download") }}{{ _("Отчёт Markdown") }}</a>
@@ -33,12 +33,25 @@
     {% if identity_known %}<a class="btn btn-ghost" href="/projects/{{ pid }}/identity-report" id="identity-report-link">{{ _("Отчёт перехода") }}</a>{% endif %}
   </div>
 </div>
+<ol class="steps component-steps" id="component-steps" aria-label="{{ _("Порядок работы с компонентами") }}">
+  <li><strong>{% if imp %}<a href="#component-task">{{ _("Соберите задание") }}</a>{% else %}{{ _("Соберите задание") }}{% endif %}</strong> <span class="small muted block">{{ _("Список компонентов текущей выгрузки с версиями.") }}</span></li>
+  <li><strong>{% if imp %}<a href="#component-research">{{ _("Исследуйте") }}</a>{% else %}{{ _("Исследуйте") }}{% endif %}</strong> <span class="small muted block">{{ _("Провайдером с этой страницы или внешним агентом: скачайте ZIP и загрузите ответ.") }}</span></li>
+  <li><strong>{% if imp %}<a href="#component-list">{{ _("Решите по версии") }}</a>{% else %}{{ _("Решите по версии") }}{% endif %}</strong> <span class="small muted block">{{ _("Решение принимаете вы в карточке компонента, оно общее для версии.") }}</span></li>
+</ol>
 
 {% if not imp %}
 <section class="panel">
   {{ empty_state(_("Выгрузки ещё нет"), _("Загрузите отчёт AppSec.Hub на странице проекта: компоненты появятся здесь до сборки задания."), "/projects/%d#step1" % pid, _("К загрузке отчёта"), "upload") }}
 </section>
 {% else %}
+{% if task and task.outdated %}
+<div class="callout callout-warn task-outdated" id="task-outdated" role="note">
+  <p><strong>{{ _("Задание устарело.") }}</strong> {{ _("После его сборки состав компонентов изменился: добавлено {added}, изменено {changed}, убрано {removed}. Исследование провайдером и загрузка ответа по этому заданию будут отклонены.", added=task.changes.added, changed=task.changes.changed, removed=task.changes.removed) }}{% if not can_build %} {{ _("Компонентов для нового задания в текущей выгрузке нет.") }}{% endif %}</p>
+  {% if can_build %}<form method="post" action="/projects/{{ pid }}/components/task">
+    <button type="submit" class="btn btn-primary" id="update-task" data-busy="{{ _("Собираю…") }}">{{ icon("refresh") }}{{ _("Обновить задание") }}</button>
+  </form>{% endif %}
+</div>
+{% endif %}
 
 <section class="panel panel-compact" aria-label="{{ _("Сводка исследования компонентов") }}">
   <div class="stats">
@@ -53,18 +66,19 @@
     <a class="stat-link" href="/projects/{{ pid }}/components?defect=in">{{ stat(summary.in_defect, _("В дефекте"), sub=_("дефект приложения по компоненту"), tone="ok" if summary.in_defect else "") }}</a>
     <a class="stat-link" href="/projects/{{ pid }}/components?stale=1">{{ stat(summary.stale, _("Требуют пересмотра"), tone="warn" if summary.stale else "") }}</a>
   </div>
+  {% if summary.total and summary.unresearched == summary.total %}<p class="hint" id="components-not-researched">{{ _("Ни один компонент ещё не исследован, поэтому показатели по итогам исследования равны нулю. Это не значит, что уязвимостей нет: уязвимости из выгрузки –") }} <a href="/projects/{{ pid }}/sca">{{ _("на вкладке SCA") }}</a>.</p>{% endif %}
 </section>
 
 <div class="service-panels{% if task and task.imported_at %} is-compact{% endif %}">
 <details class="panel service-panel" id="component-task" data-remember="component-task-{{ pid }}"{% if not task or not task.imported_at %} open{% endif %}>
-  <summary>{{ _("Задание исследования") }}{% if task %} · {{ _("{done} из {total} исследовано", done=task.researched, total=task.row_count) }}{% endif %}</summary>
+  <summary>{{ _("Задание исследования") }}{% if task %} · {{ _("{done} из {total} исследовано", done=task.researched, total=task.row_count) }}{% if task.outdated %} · {{ labels.task_state.superseded }}{% endif %}{% endif %}</summary>
   <div class="service-body">
   <div class="panel-head">
     <h2 id="component-task-title">{{ _("Задание исследования") }}</h2>
     {% if task %}<span class="badge badge-{{ 'ok' if task.state == 'current' else 'warn' }}">{{ labels.task_state.get(task.state, task.state) }}</span>{% endif %}
   </div>
   <p class="hint" id="component-task-ways">{{ _("Файл для внешнего агента") }}{% if net.profile %} {{ _("или исследование провайдером (блок ниже)") }}{% endif %}.</p>
-  <p class="small muted"><a href="/projects/{{ pid }}/sca#component-research">{{ _("Отбор компонентов и уточнение имён") }}</a></p>
+  {% if stats.sca %}<p class="small muted"><a href="/projects/{{ pid }}/sca#component-research">{{ _("Отбор компонентов и уточнение имён") }}</a></p>{% endif %}
   {% if task %}
   <p class="hint">{{ _("Строк: {rows} · исследовано: {researched} · решений: {decided} · ревизия исследования: {revisions}. Задание содержит координаты и версии компонентов, но не код и не внутренние идентификаторы выгрузки.", rows=task.row_count, researched=task.researched, decided=task.decided, revisions=task.revisions) }}</p>
   <p class="small muted">{{ _("Подпись") }} <span class="mono">{{ task.task_id }}</span> · {{ _("создано") }} <time datetime="{{ task.created_at }}">{{ task.created_at|ts }}</time>{% if task.imported_at %} · {{ _("ответ загружен") }} <time datetime="{{ task.imported_at }}">{{ task.imported_at|ts }}</time>{% endif %}</p>
@@ -73,12 +87,12 @@
     <a class="btn" href="/projects/{{ pid }}/components/task.json" target="_blank" rel="noopener noreferrer" title="{{ _("Открыть манифест в новой вкладке") }}">{{ _("Манифест") }}</a>
     <a class="btn" href="/projects/{{ pid }}/components/answer.schema.json" target="_blank" rel="noopener noreferrer" title="{{ _("Открыть схему ответа в новой вкладке") }}">{{ _("Схема ответа") }}</a>
   </div>
-  {% else %}
+  {% elif can_build %}
   <p class="hint">{{ _("Соберите задание из текущей выгрузки. В ZIP войдут все строки, заготовка ответа, схема и программа проверки; список компонентов доступен уже сейчас.") }}</p>
   {% endif %}
-  <form method="post" action="/projects/{{ pid }}/components/task" class="actions">
+  {% if can_build %}<form method="post" action="/projects/{{ pid }}/components/task" class="actions">
     <button type="submit" class="btn{% if not task %} btn-primary{% endif %}" id="build-task" data-busy="{{ _("Собираю…") }}">{{ icon("refresh") }}{{ _("Обновить задание") if task else _("Собрать задание") }}</button>
-  </form>
+  </form>{% else %}<p class="hint">{{ _("Компонентов для нового задания в текущей выгрузке нет.") }}</p>{% endif %}
   {% if task_history %}
   <details class="compact" id="task-history">
     <summary class="compact-summary">{{ _("История заданий: {n}", n=task_history|length) }}</summary>
@@ -109,7 +123,9 @@
     </label>
     <button type="submit" class="btn btn-ghost">{{ _("Сменить") }}</button>
   </form>
-  {% if not task %}
+  {% if not task and not can_build %}
+  <p class="callout callout-info" id="research-no-components">{{ _("Компонентов для нового задания в текущей выгрузке нет.") }}</p>
+  {% elif not task %}
   <p class="callout callout-info" id="research-no-task">{{ _("Сначала соберите задание: провайдер исследует строки задания.") }}</p>
   <form method="post" action="/projects/{{ pid }}/components/task" class="actions">
     <button type="submit" class="btn btn-primary" id="build-task-research" data-busy="{{ _("Собираю…") }}">{{ icon("refresh") }}{{ _("Собрать задание") }}</button>
@@ -121,15 +137,17 @@
   {% else %}
   <form method="post" action="/projects/{{ pid }}/components/research/preview" class="inline-form" id="research-preview-form">
     <label class="field"><span class="field-label">{{ _("Какие строки") }}</span>
-      <select name="selection">
-        <option value="all">{{ _("все строки задания ({n})", n=task.row_count) }}</option>
-        <option value="unresearched"{% if task.researched %} selected{% endif %}>{{ _("без исследования ({n})", n=task.row_count - task.researched) }}</option>
-        <option value="review_due">{{ _("требующие пересмотра") }}</option>
-        <option value="no_defect">{{ _("без дефекта ({n})", n=net.no_defect) }}</option>
+      {% set outdated_mark = " – " ~ labels.task_state.superseded if task.outdated else "" %}
+      <select name="selection"{% if task.outdated %} aria-describedby="research-task-outdated"{% endif %}>
+        <option value="all">{{ _("все строки задания ({n})", n=task.row_count) }}{{ outdated_mark }}</option>
+        <option value="unresearched"{% if task.researched %} selected{% endif %}>{{ _("без исследования ({n})", n=task.row_count - task.researched) }}{{ outdated_mark }}</option>
+        <option value="review_due">{{ _("требующие пересмотра") }}{{ outdated_mark }}</option>
+        <option value="no_defect">{{ _("без дефекта ({n})", n=net.no_defect) }}{{ outdated_mark }}</option>
       </select>
     </label>
     <button type="submit" class="btn btn-primary" id="research-preview">{{ icon("search") }}{{ _("Исследовать провайдером – предпросмотр") }}</button>
   </form>
+  {% if task.outdated %}<p class="small text-warn" id="research-task-outdated">{% if can_build %}{{ _("Числа в списке – по устаревшему заданию. Сначала обновите задание: запуск по нему будет отклонён.") }}{% else %}{{ _("Числа в списке – по устаревшему заданию, запуск по нему будет отклонён.") }} {{ _("Компонентов для нового задания в текущей выгрузке нет.") }}{% endif %}</p>{% endif %}
   <p class="small muted">{{ _("Профиль: {name} · модель", name=net.profile.name) }} <span class="mono">{{ net.profile.default_model }}</span>. {{ _("Перед отправкой – предпросмотр того, что уйдёт, и согласие.") }}</p>
   {% if net.run %}<p class="small">{{ _("Последнее получение:") }} <a href="/projects/{{ pid }}/components/research/{{ net.run.id }}">{{ _("№{id}", id=net.run.id) }}</a> – {{ net.state_labels.get(net.run.state, net.run.state) }}{% if net.run.reason %}: {{ net.run.reason|research_reason }}{% endif %}; {{ _("сохранено {saved}, не получено {failed}", saved=net.run.rows_saved, failed=net.run.rows_failed) }}{% if net.run.rows_unknown %}, {{ _("с неизвестным результатом {n}", n=net.run.rows_unknown) }}{% endif %}.</p>{% endif %}
   {% endif %}
@@ -258,14 +276,18 @@
   {{ pager(worklist) }}
   {% if worklist.groups %}{{ groups(worklist) }}
   {% elif rows %}
-  {% set can_pick = task and net.profile and not (net.run and net.run.state == "running") %}
+  {# галочка есть только у строк текущей выгрузки, для исследования – ещё и входящих в задание: нет ни одной такой на
+     странице – нет и столбца, и кнопок над отмеченными #}
+  {% set live_rows = rows|selectattr("live")|list %}
+  {% set can_decide = worklist.family_selected and live_rows %}
+  {% set can_pick = task and net.profile and not (net.run and net.run.state == "running") and live_rows|selectattr("in_task")|list %}
   <form method="post" action="/projects/{{ pid }}/components/decisions/preview?back={{ worklist.url(page=worklist.page)|urlencode }}" id="batch-selection">
-  {% if worklist.family_selected %}<p class="hint">{{ _("Выберите версии на этой странице для общего решения. Скрытые страницы не выбираются.") }}</p>{% endif %}
+  {% if can_decide %}<p class="hint">{{ _("Выберите версии на этой странице для общего решения. Скрытые страницы не выбираются.") }}</p>{% endif %}
   <div class="table-wrap">
     <table class="table table-compact table-components" data-rows>
       <caption class="visually-hidden">{{ _("Компоненты из выгрузки, результаты исследования и решения оператора") }}</caption>
       <thead><tr>
-        {% if worklist.family_selected or can_pick %}<th scope="col">{{ _("Выбор") }}</th>{% endif %}
+        {% if can_decide or can_pick %}<th scope="col">{{ _("Выбор") }}</th>{% endif %}
         <th scope="col">{{ _("Компонент и экосистема") }}</th>
         <th scope="col">{{ _("Текущая версия") }}</th>
         <th scope="col">{{ _("Актуальный стабильный релиз") }}</th>
@@ -277,12 +299,12 @@
       <tbody>
       {% for row in rows %}
         <tr id="component-{{ row.input_ref }}" data-input-ref="{{ row.input_ref }}"{% if row.task_stale %} class="is-missing"{% endif %}>
-          {% if worklist.family_selected or can_pick %}<td>{% if row.live and (worklist.family_selected or row.in_task) %}<input type="checkbox" name="input_ref" value="{{ row.input_ref }}" aria-label="{{ _("Выбрать {name} {version}", name=row.name, version=row.version) }}">{% endif %}</td>{% endif %}
+          {% if can_decide or can_pick %}<td>{% if row.live and (can_decide or row.in_task) %}<input type="checkbox" name="input_ref" value="{{ row.input_ref }}" aria-label="{{ _("Выбрать {name} {version}", name=row.name, version=row.version) }}">{% endif %}</td>{% endif %}
           <td data-label="{{ _("Компонент и экосистема") }}">
             <a class="mono rule-link break" data-row-link href="/projects/{{ pid }}/components/{{ row.input_ref }}?back={{ worklist.url(page=worklist.page)|urlencode }}">{{ row.name }}</a>
             <span class="small muted block">{{ row.ecosystem }} · {{ row.identity_kind_label }}</span>
             {% if row.archived %}<span class="badge badge-muted" title="{{ _("Исследования и решения сняты переходом идентичности пакетов") }}">{{ _("архив") }}</span>{% endif %}
-            {% if row.export_missing %}<span class="badge badge-warn">{{ _("нет в текущей выгрузке") }}</span>{% elif row.task_stale %}<span class="badge badge-warn">{{ _("состав устарел") }}</span>{% elif task and not row.in_task %}<span class="badge badge-warn">{{ _("нужно новое задание") }}</span>{% endif %}
+            {% if row.export_missing %}<span class="badge badge-warn">{{ _("нет в текущей выгрузке") }}</span>{% elif row.task_stale %}<span class="badge badge-warn">{{ _("состав устарел") }}</span>{% elif task and (not row.in_task or row.task_changed) %}<span class="badge badge-warn">{{ _("нужно новое задание") }}</span>{% endif %}
             {% for d in row.defects %}<a class="badge badge-{{ 'accent' if d.done else 'warn' }} component-defect" href="{{ d.card_url }}" title="{{ _("Карточка дефекта: {label}", label=d.label) }}">{{ d.word }} {{ d.text }}</a>{% endfor %}
           </td>
           <td data-label="{{ _("Текущая версия") }}" class="mono break">{{ row.version }}</td>
@@ -325,7 +347,7 @@
       </tbody>
     </table>
   </div>
-  {% if worklist.family_selected %}<button class="btn btn-primary" type="submit">{{ _("Общее решение для выбранных версий") }}</button>{% endif %}
+  {% if can_decide %}<button class="btn btn-primary" type="submit">{{ _("Общее решение для выбранных версий") }}</button>{% endif %}
   {% if can_pick %}<div class="actions"><button class="btn" type="submit" formaction="/projects/{{ pid }}/components/research/preview" name="selection" value="picked" id="research-picked">{{ icon("search") }}{{ _("Исследовать отмеченные провайдером – предпросмотр") }}</button>
   <span class="small muted">{{ _("Отметьте компоненты галочками на этой странице: провайдеру уйдут только они. Отбор «Дефект: не входит» выше покажет компоненты без дефекта.") }}</span></div>{% endif %}
   </form>

@@ -1,7 +1,7 @@
 """Панель ресурсов и независимая свежесть состояния в браузере."""
 import pytest
 from playwright.sync_api import expect
-from e2e_support import create_demo,run_triage,no_horizontal_scroll
+from e2e_support import create_demo,run_triage,no_horizontal_scroll,tasks_answer
 
 pytestmark=pytest.mark.e2e
 
@@ -19,8 +19,8 @@ def test_run_resources_and_stale_connection(ui):
         page.set_viewport_size({'width':width,'height':1000})
         assert no_horizontal_scroll(page)
     # Подменяется только сетевое состояние наблюдения, никакой команды повторного запуска.
-    watch.allowed_errors.append('net::ERR_FAILED')  # Ожидаемый результат двух route.abort ниже.
-    page.route('**/runs/*/status',lambda route:route.abort())
+    watch.allowed_errors.append('net::ERR_FAILED')  # Ожидаемый результат route.abort ниже.
+    page.route('**/api/tasks/active*',lambda route:route.abort())  # опрос страницы прогона – общий (план dev42)
     page.route('**/runs/*/events',lambda route:route.abort())
     expect(page.locator('#obs-health')).to_contain_text('Нет свежих данных',timeout=22000)
 
@@ -32,7 +32,7 @@ def test_run_keeps_focused_result_and_displays_each_gpu(ui):
     state = page.request.get(f'/runs/{rid}/status').json()
     page.add_init_script("""(() => {const Native=window.EventSource;
       window.EventSource=class extends Native {constructor(...args){super(...args);window.runEvents=this;}};})();""")
-    page.route(f'**/runs/{rid}/status', lambda route: route.fulfill(json=state))
+    page.route('**/api/tasks/active*', lambda route: route.fulfill(json=tasks_answer(state)))
     page.reload()
     expect(page.locator('#feed a').first).to_be_visible()
     page.locator('#feed a').first.focus()

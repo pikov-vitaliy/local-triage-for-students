@@ -143,6 +143,15 @@ class FakeChatApi:
                     self.close_connection = True
                     self.connection.shutdown(2)
                     return
+                if isinstance(item, tuple) and item and item[0] == "cut":  # статус и заголовки пришли, тело – не целиком
+                    self.send_response(item[1])
+                    self.send_header("Content-Length", "500")
+                    self.end_headers()
+                    self.wfile.write(b'{"error": {"message": "no')
+                    self.wfile.flush()
+                    self.close_connection = True
+                    self.connection.shutdown(2)
+                    return
                 if isinstance(item, tuple) and item and item[0] == "http":
                     self._send(item[1], item[2], item[3] if len(item) > 3 else None)
                 else:

@@ -1,0 +1,390 @@
+{
+ "build_date": "2026-11-20",
+ "commit": "bbfc3a995bc9b8b0d1b350990fa328d5435c67d5",
+ "dropped": {
+  "вендорские и собранные файлы": 0,
+  "повтор той же строки": 9,
+  "сверх предела": 0,
+  "тесты": 0
+ },
+ "entries": [
+  {
+   "category": "lt.c.unbounded-copy: Строка копируется или дописывается в буфер без проверки длины – возможно переполнение",
+   "codebase": "vulnserver",
+   "cwe": [
+    "120"
+   ],
+   "file": "essfunc.c",
+   "line": 95,
+   "rule": "lt.c.unbounded-copy",
+   "severity": "High",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.unbounded-copy: Строка копируется или дописывается в буфер без проверки длины – возможно переполнение",
+   "codebase": "vulnserver",
+   "cwe": [
+    "120"
+   ],
+   "file": "essfunc.c",
+   "line": 100,
+   "rule": "lt.c.unbounded-copy",
+   "severity": "High",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.unbounded-copy: Строка копируется или дописывается в буфер без проверки длины – возможно переполнение",
+   "codebase": "vulnserver",
+   "cwe": [
+    "120"
+   ],
+   "file": "essfunc.c",
+   "line": 106,
+   "rule": "lt.c.unbounded-copy",
+   "severity": "High",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.unbounded-copy: Строка копируется или дописывается в буфер без проверки длины – возможно переполнение",
+   "codebase": "vulnserver",
+   "cwe": [
+    "120"
+   ],
+   "file": "essfunc.c",
+   "line": 112,
+   "rule": "lt.c.unbounded-copy",
+   "severity": "High",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.unbounded-copy: Строка копируется или дописывается в буфер без проверки длины – возможно переполнение",
+   "codebase": "vulnserver",
+   "cwe": [
+    "120"
+   ],
+   "file": "essfunc.c",
+   "line": 117,
+   "rule": "lt.c.unbounded-copy",
+   "severity": "High",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.unbounded-copy: Строка копируется или дописывается в буфер без проверки длины – возможно переполнение",
+   "codebase": "vulnserver",
+   "cwe": [
+    "120"
+   ],
+   "file": "vulnserver.c",
+   "line": 141,
+   "rule": "lt.c.unbounded-copy",
+   "severity": "High",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.unbounded-copy: Строка копируется или дописывается в буфер без проверки длины – возможно переполнение",
+   "codebase": "vulnserver",
+   "cwe": [
+    "120"
+   ],
+   "file": "vulnserver.c",
+   "line": 146,
+   "rule": "lt.c.unbounded-copy",
+   "severity": "High",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.unbounded-copy: Строка копируется или дописывается в буфер без проверки длины – возможно переполнение",
+   "codebase": "vulnserver",
+   "cwe": [
+    "120"
+   ],
+   "file": "vulnserver.c",
+   "line": 151,
+   "rule": "lt.c.unbounded-copy",
+   "severity": "High",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.unbounded-copy: Строка копируется или дописывается в буфер без проверки длины – возможно переполнение",
+   "codebase": "vulnserver",
+   "cwe": [
+    "120"
+   ],
+   "file": "vulnserver.c",
+   "line": 156,
+   "rule": "lt.c.unbounded-copy",
+   "severity": "High",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.strncpy-no-terminator: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой",
+   "codebase": "vulnserver",
+   "cwe": [
+    "170"
+   ],
+   "file": "vulnserver.c",
+   "line": 52,
+   "rule": "lt.c.strncpy-no-terminator",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.strncpy-no-terminator: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой",
+   "codebase": "vulnserver",
+   "cwe": [
+    "170"
+   ],
+   "file": "vulnserver.c",
+   "line": 58,
+   "rule": "lt.c.strncpy-no-terminator",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 162,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 164,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.copy-length: Длина копирования или чтения берётся из переменной – без сверки с размером буфера возможно переполнение",
+   "codebase": "vulnserver",
+   "cwe": [
+    "787"
+   ],
+   "file": "vulnserver.c",
+   "line": 176,
+   "rule": "lt.c.copy-length",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 185,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.strncpy-no-terminator: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой",
+   "codebase": "vulnserver",
+   "cwe": [
+    "170"
+   ],
+   "file": "vulnserver.c",
+   "line": 187,
+   "rule": "lt.c.strncpy-no-terminator",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 190,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.strncpy-no-terminator: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой",
+   "codebase": "vulnserver",
+   "cwe": [
+    "170"
+   ],
+   "file": "vulnserver.c",
+   "line": 192,
+   "rule": "lt.c.strncpy-no-terminator",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 195,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.strncpy-no-terminator: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой",
+   "codebase": "vulnserver",
+   "cwe": [
+    "170"
+   ],
+   "file": "vulnserver.c",
+   "line": 197,
+   "rule": "lt.c.strncpy-no-terminator",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 200,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.strncpy-no-terminator: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой",
+   "codebase": "vulnserver",
+   "cwe": [
+    "170"
+   ],
+   "file": "vulnserver.c",
+   "line": 202,
+   "rule": "lt.c.strncpy-no-terminator",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 205,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.strncpy-no-terminator: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой",
+   "codebase": "vulnserver",
+   "cwe": [
+    "170"
+   ],
+   "file": "vulnserver.c",
+   "line": 209,
+   "rule": "lt.c.strncpy-no-terminator",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.strncpy-no-terminator: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой",
+   "codebase": "vulnserver",
+   "cwe": [
+    "170"
+   ],
+   "file": "vulnserver.c",
+   "line": 228,
+   "rule": "lt.c.strncpy-no-terminator",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 231,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.strncpy-no-terminator: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой",
+   "codebase": "vulnserver",
+   "cwe": [
+    "170"
+   ],
+   "file": "vulnserver.c",
+   "line": 232,
+   "rule": "lt.c.strncpy-no-terminator",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 237,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.strncpy-no-terminator: strncpy не ставит завершающий ноль, если источник не короче предела – строка может остаться незавершённой",
+   "codebase": "vulnserver",
+   "cwe": [
+    "170"
+   ],
+   "file": "vulnserver.c",
+   "line": 239,
+   "rule": "lt.c.strncpy-no-terminator",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 246,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  },
+  {
+   "category": "lt.c.leak: Выделенная память в этой функции не освобождается и не возвращается – возможна утечка",
+   "codebase": "vulnserver",
+   "cwe": [
+    "401"
+   ],
+   "file": "vulnserver.c",
+   "line": 261,
+   "rule": "lt.c.leak",
+   "severity": "Medium",
+   "tool": "semgrep"
+  }
+ ],
+ "tools": {
+  "bandit": "Bandit 1.8.6",
+  "gosec": "gosec 2.22.10",
+  "osv-scanner": "OSV-Scanner 2.2.4",
+  "semgrep": "Semgrep CE 1.181.1, учебные правила examples/rules"
+ }
+}

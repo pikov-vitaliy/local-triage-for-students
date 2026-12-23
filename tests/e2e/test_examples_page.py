@@ -14,6 +14,7 @@ def test_examples_page_lists_catalog_and_start_panel(ui):
     expect(page.locator('#ex-juice-shop')).to_contain_text('OWASP Juice Shop')
     expect(page.locator('#ex-crapi')).to_contain_text('Кодовые базы')
     expect(page.locator('#ex-demo-library')).to_contain_text('Поставляется с приложением')
+    expect(page.locator('#ex-crapi .example-dropped')).to_contain_text('SCA 501 (сверх предела: 339')  # самая длинная строка
     # 360 – блок «Начало работы»; 768–1000 – шапка переносится, а не уезжает вбок (проверка стенда 22.11)
     for width in (360, 390, 768, 820, 879, 1000, 1440):
         page.set_viewport_size({'width': width, 'height': 900})

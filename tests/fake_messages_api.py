@@ -10,13 +10,14 @@
 несколько вызовов за ход; ("blocks", [блоки], stop_reason) – произвольные блоки (thinking, неподдерживаемые);
 ("http", статус, тело[, заголовки]); ("drop",) – обрыв. `usage` – по `default_usage`. Сервер хранит исходные байты
 запросов (`requests[i]["raw"]`) и ответов (`raw_responses`) – для сравнения с журналом обмена. `/v1/models` – режим
-`models_mode`: "ok", 404, 405, 501, 401, 403. Данные выдуманы."""
+`models_mode`: "ok" или статус отказа. Данные выдуманы."""
 from __future__ import annotations
 
 import http.server
 import json
 import ssl
 import threading
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,9 @@ class FakeMessagesApi:
                  require_key: bool = True, forbid_thinking: bool = True) -> None:
         self.models = list(models or ["test-model", "other-model"])
         self.models_mode: Any = "ok"
+        self.full_list_mode: Any = "ok"  # ответ на /models?limit=…: "ok", статус отказа, "not_a_list" или готовое тело
+        self.first_page: dict[str, Any] | None = None  # готовое тело ответа на /models без limit
+        self.page_max = 1000  # больше моделей одним ответом сервер не отдаёт
         self.prefix = prefix.rstrip("/")
         self.search_path, self.fetch_path = search_path, fetch_path
         self.require_key, self.forbid_thinking = require_key, forbid_thinking
@@ -91,7 +95,8 @@ class FakeMessagesApi:
 
             def do_GET(self) -> None:
                 outer._record(self.path, None, dict(self.headers), b"")
-                if self.path == outer.prefix + "/models":
+                path, _, query = self.path.partition("?")
+                if path == outer.prefix + "/models":
                     lower = {k.lower(): v for k, v in dict(self.headers).items()}
                     if outer.require_key and not lower.get("x-api-key"):
                         self._error(401, "authentication_error", "x-api-key header is required")
@@ -103,8 +108,27 @@ class FakeMessagesApi:
                         return
                     mode = outer.models_mode
                     if mode == "ok":
-                        self._send(200, {"data": [{"id": m, "type": "model", "display_name": m} for m in outer.models],
-                                         "has_more": False})
+                        # как у настоящего сервера: без limit – страница в 20 моделей, наибольшая – 1000
+                        if query and outer.full_list_mode == "not_a_list":
+                            self._send(200, {"data": None})
+                            return
+                        if not query and outer.first_page is not None:
+                            self._send(200, outer.first_page)
+                            return
+                        if query and isinstance(outer.full_list_mode, dict):
+                            self._send(200, outer.full_list_mode)
+                            return
+                        if query and outer.full_list_mode != "ok":
+                            self._error(int(outer.full_list_mode), "invalid_request_error", "limit is not supported")
+                            return
+                        limit = int((urllib.parse.parse_qs(query).get("limit") or ["20"])[0])
+                        if not 1 <= limit <= 1000:
+                            self._error(400, "invalid_request_error", "limit: 1..1000")
+                            return
+                        limit = min(limit, outer.page_max)
+                        self._send(200, {"data": [{"id": m, "type": "model", "display_name": m}
+                                                  for m in outer.models[:limit]],
+                                         "has_more": len(outer.models) > limit})
                     elif mode in (401, 403):
                         self._error(int(mode), "authentication_error", "invalid x-api-key")
                     else:

@@ -1,6 +1,8 @@
 'use strict';
 // Запуск дочерних процессов стенда: всегда без окна консоли (windowsHide), с пределом времени.
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const KEEP = 200000; // сколько знаков вывода хранить: хвост для сообщений об ошибке
@@ -98,4 +100,24 @@ function tail(text, lines = 20) {
   return String(text || '').trimEnd().split(/\r?\n/).slice(-lines).join('\n');
 }
 
-module.exports = { run, tail, settle, ACTIVE };
+/** Полный путь программы из PATH окружения env или '' – как её найдёт запуск без оболочки (на Windows – .exe и .com). */
+function which(name, env = process.env, platform = process.platform) {
+  const win = platform === 'win32';
+  const key = win ? Object.keys(env).find((k) => k.toUpperCase() === 'PATH') : 'PATH';
+  const names = win && !/\.(?:exe|com)$/i.test(name) ? [`${name}.com`, `${name}.exe`] : [name];
+  for (const dir of String((key && env[key]) || '').split(win ? ';' : ':')) {
+    if (!dir) continue;
+    for (const candidate of names) {
+      const file = path.join(dir.replace(/^"|"$/g, ''), candidate);
+      try {
+        if (!fs.lstatSync(file).isDirectory()) { // lstat: заглушка WindowsApps не раскрывается stat
+          if (!win) fs.accessSync(file, fs.constants.X_OK);
+          return file;
+        }
+      } catch { /* причина: так ищет и сама система – в этой папке программы нет или её не запустить, следующая */ }
+    }
+  }
+  return '';
+}
+
+module.exports = { run, tail, settle, which, ACTIVE };

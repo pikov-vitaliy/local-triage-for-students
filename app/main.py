@@ -39,11 +39,13 @@ from app.logsafe import log_failure
 from app.model_traffic import Recorder, set_recorder
 from app.routes import (api, capec, components, cwe, examples, feeds, findings, hub, hub_bulk, hub_defect_routes, defect_card_routes,
                         hub_status_routes, hub_sync_routes, journal, projects, decision_selected, defect_add, defect_selected,
-                        providers, runs, sca)
+                        providers, runs, sca, vex as vex_routes)
+from app.routes import tasks as tasks_routes
 from app.routes import settings as settings_routes
 from app.routes.common import (HTTP_ERRORS, METRICS_TTL_S, MODELS_TTL_S, Cached, WebState, compute_metrics,
                                compute_models, error_response)
 from app.triage import TriageRunner, sync_revisions
+from app.tasks import Failures
 from app.telemetry import Telemetry
 from app.view import make_templates
 
@@ -224,6 +226,7 @@ def create_app(settings: Settings | None = None,
         app.state.db = db
         app.state.feeds = store
         app.state.feed_job = feeds.FeedJob()
+        app.state.task_failures = Failures()
         app.state.runner = runner
         app.state.mask_key = mask_key
         def observed_metrics():
@@ -339,7 +342,7 @@ def create_app(settings: Settings | None = None,
                                  db=lambda: getattr(app.state, "db", None))))
     for section in (api, projects, examples, findings, runs, settings_routes, providers, sca, components, feeds, cwe, capec,
                     journal, hub, hub_status_routes, hub_sync_routes, hub_bulk, hub_defect_routes, defect_card_routes,
-                    defect_selected, decision_selected, defect_add):
+                    defect_selected, decision_selected, defect_add, tasks_routes, vex_routes):
         app.include_router(section.router)
 
     @app.exception_handler(StarletteHTTPException)

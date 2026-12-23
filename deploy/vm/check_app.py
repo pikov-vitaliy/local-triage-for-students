@@ -74,7 +74,6 @@ def live_run(host: str, port: int, pid: int, model: str, n: int, question: str) 
     for q in (question, "Как исправить это место? Коротко."):
         status, _, raw = post(host, port, f"/projects/{pid}/findings/{rows[0][1]}/ask", {"question": q, "model": model},
                               accept="application/json", timeout=1800)
-        t2 = time.time()
         payload = json.loads(raw) if raw[:1] == b"{" else {}
         qq = payload.get("question") or {}
         asks.append({"answered": payload.get("answered"), "seconds": qq.get("seconds"), "tokens": qq.get("tokens"),

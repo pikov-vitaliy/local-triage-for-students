@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 import zipfile
 from collections import defaultdict
@@ -38,9 +39,9 @@ GOSEC_CWE = {"G101": "798", "G104": "703", "G107": "88", "G108": "200", "G110": 
 SEVERITY = {"ERROR": "High", "WARNING": "Medium", "INFO": "Low", "HIGH": "High", "MEDIUM": "Medium", "LOW": "Low"}
 
 
-def _rel(path) -> str:
+def _rel(path: str) -> str:
     """Путь от корня дерева: отчёты анализаторов в контейнере начинаются с /src/."""
-    p = str(path or "").replace("\\", "/")
+    p = path.replace("\\", "/")
     for prefix in ("/src/", "./"):
         if p.startswith(prefix):
             p = p[len(prefix):]
@@ -63,42 +64,198 @@ def _codebase_of(file: str, codebases: list[dict]) -> tuple[str, str]:
     return (best[1], best[2]) if best else ("", "")
 
 
-def sast_entries(reports: Path, codebases: list[dict], rules_meta: dict) -> tuple[list[dict], dict]:
-    """Записи SAST из сырых отчётов: (записи, сведения об отборе)."""
-    import json
+def read_json(path: Path) -> dict:
+    """Объект JSON из кэша или входов каталога; повреждённый файл – отказ с его именем, а не «пусто»."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise RuntimeError(f"{path}: не читается как JSON ({e})") from None
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{path}: не объект JSON")
+    return data
 
+
+class ReportError(ValueError):
+    """Отчёт анализатора не прочитан или анализ не состоялся: это не то же, что отчёт без находок."""
+
+
+def _count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _text(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+# виды значений в отчётах: (проверка, чем значение должно быть)
+TEXT = (_text, "непустой текст")
+COUNT = (_count, "целое число от 0")
+DIGITS = (lambda v: isinstance(v, str) and re.fullmatch(r"[0-9]+", v) is not None, "число текстом")
+SPAN = (lambda v: isinstance(v, str) and re.fullmatch(r"[0-9]+(-[0-9]+)?", v) is not None, "номер строки «12» или «12-15»")
+KIND = (lambda v: _text(v[0] if isinstance(v, list) and v else v), "непустой текст или список с ним первым")
+UNSEEN = "ни одного файла не просмотрено"
+
+
+def mismatch(value, shape, place: str) -> str:
+    """Первое место, где значение из отчёта не того вида («» – всё верно). Единственная проверка полей всех отчётов. Форма:
+    словарь – объект с этими полями, «?» в конце имени – поля может не быть или в нём null; список из одного элемента –
+    список таких значений; пара – (проверка, чем значение должно быть)."""
+    if isinstance(shape, dict):
+        if not isinstance(value, dict):
+            return f"{place} – не объект ({value!r:.80})"
+        for name, inner in shape.items():
+            key = name.removesuffix("?")
+            if name != key and value.get(key) is None:
+                continue
+            if wrong := mismatch(value.get(key), inner, f"{place}.{key}"):
+                return wrong
+        return ""
+    if isinstance(shape, list):
+        if not isinstance(value, list):
+            return f"{place} – не список ({value!r:.80})"
+        return next((wrong for n, item in enumerate(value, start=1) if (wrong := mismatch(item, shape[0], f"{place}[{n}]"))), "")
+    check, expected = shape
+    return "" if check(value) else f"{place} – {value!r:.80}, нужно: {expected}"
+
+
+def _semgrep_gaps(data: dict) -> tuple[list[str], list[str]]:
+    """(несостоявшееся, частичное) по разделу errors. Semgrep 1.181.1 и при тайм-ауте, нехватке памяти, целиком
+    неразобранном файле и ошибке в правиле выходит с кодом 0, level у них чаще warn, а файл остаётся в paths.scanned.
+    Различает случаи type: у частичного разбора это список с PartialParsing первым, у остальных – строка."""
+    error = {"type": KIND, "level": TEXT, "path?": TEXT, "rule_id?": TEXT, "message?": TEXT}
+    if wrong := mismatch(data.get("paths"), {"scanned": [TEXT]}, "paths"):
+        return [f"{UNSEEN}: {wrong}"], []
+    if not data["paths"]["scanned"]:
+        return [UNSEEN], []
+    if wrong := mismatch(data.get("errors"), [error], "errors"):
+        return [wrong], []
+    failed, incomplete = [], []
+    for e in data["errors"]:
+        name = e["type"][0] if isinstance(e["type"], list) else e["type"]
+        line = f"{name}: {e.get('path') or e.get('rule_id') or '-'}: {' '.join((e.get('message') or '-').split())}"[:300]
+        (incomplete if name == "PartialParsing" and e["level"] == "warn" else failed).append(line)
+    return failed, incomplete
+
+
+def _bandit_gaps(data: dict) -> tuple[list[str], list[str]]:
+    """Bandit пишет в errors файлы, которые не разобрал совсем; код выхода при этом тот же, что без находок."""
+    if wrong := mismatch(data.get("metrics"), {}, "metrics"):
+        return [f"{UNSEEN}: {wrong}"], []
+    files = {name: stats for name, stats in data["metrics"].items() if name != "_totals"}
+    if wrong := mismatch(list(files), [TEXT], "имена файлов metrics") or mismatch(list(files.values()), [{}], "записи metrics"):
+        return [f"{UNSEEN}: {wrong}"], []
+    if not files:
+        return [UNSEEN], []
+    if wrong := mismatch(data.get("errors"), [{"filename": TEXT, "reason": TEXT}], "errors"):
+        return [wrong], []
+    return [f"{e['filename']}: {e['reason']}" for e in data["errors"]], []
+
+
+def _gosec_gaps(data: dict) -> tuple[list[str], list[str]]:
+    """gosec с -no-fail выходит с кодом 0 всегда. Пакет, который не удалось прочитать, помечен «importing dir»;
+    остальное в Golang errors – ошибки типов и синтаксиса: пакет при этом просмотрен, но, возможно, не весь. У ошибки
+    пакета без места имя файла пустое, а номер строки 0."""
+    packages = data.get("Golang errors")
+    if wrong := mismatch(packages, {}, "Golang errors") or mismatch(
+            list(packages.values()), [[{"error": TEXT, "line": COUNT}]], "Golang errors"):
+        return [f"раздел Golang errors – не перечень ошибок по файлам: {wrong}"], []
+    failed, incomplete = [], []
+    for file, errors in packages.items():
+        for e in errors:
+            text = " ".join(e["error"].split())
+            (failed if text.startswith("importing dir ") else incomplete).append(f"{file or '-'}:{e['line']}: {text}"[:300])
+    if not failed:
+        wrong = mismatch(data.get("Stats"), {"files": COUNT}, "Stats")
+        if wrong or not data["Stats"]["files"]:
+            failed.append(f"{UNSEEN}: {wrong}" if wrong else UNSEEN)
+    return failed, incomplete
+
+
+# анализатор: раздел с находками, проверка хода анализа, форма находки
+REPORTS = {
+    "Semgrep": ("results", _semgrep_gaps, {"check_id": TEXT, "path": TEXT, "start": {"line": COUNT}, "extra": {"severity": TEXT}}),
+    "Bandit": ("results", _bandit_gaps, {"test_id": TEXT, "test_name": TEXT, "filename": TEXT, "line_number": COUNT,
+                                         "issue_severity": TEXT, "issue_cwe?": {"id?": COUNT}}),
+    "gosec": ("Issues", _gosec_gaps, {"rule_id": TEXT, "file": TEXT, "line": SPAN, "severity": TEXT, "cwe?": {"id?": DIGITS}}),
+}
+
+
+def report_data(body: bytes, tool: str) -> tuple[dict, list[str]]:
+    """(отчёт, частично разобранные места) или ReportError. Одна проверка для ответа анализатора и для файла кэша."""
+    key, gaps, shape = REPORTS[tool]
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except ValueError:
+        raise ReportError("отчёт не JSON") from None
+    if not isinstance(data, dict):
+        raise ReportError("отчёт – не объект JSON")
+    if key not in data:
+        raise ReportError(f"в отчёте нет раздела {key}")
+    if not isinstance(data[key], list):
+        raise ReportError(f"раздел {key} – не список")
+    failed, incomplete = gaps(data)
+    if failed:
+        raise ReportError(f"анализ не состоялся ({len(failed)}): " + "; ".join(failed[:5]))
+    for number, record in enumerate(data[key], start=1):
+        if wrong := mismatch(record, shape, "находка"):
+            raise ReportError(f"раздел {key}, запись {number}: {wrong}")
+    return data, incomplete
+
+
+def report_files(reports: Path) -> list[Path]:
+    """Отчёты SAST в папке кэша – по известным именам; отчёты SCA и прочие файлы сюда не входят."""
+    return [p for p in (reports / "semgrep.json", reports / "bandit.json", *sorted(reports.glob("gosec-*.json")))
+            if p.is_file()]
+
+
+def _semgrep_rows(data: dict, path: Path, codebases: list[dict], rules_meta: dict) -> list[dict]:
+    rows = []
+    for r in data["results"]:
+        rule = r["check_id"]
+        rule = rule[rule.index("lt."):] if "lt." in rule else rule
+        meta = rules_meta.get(rule)
+        if meta is None:
+            raise RuntimeError(f"{path}: правила {rule} нет в examples/rules – повторите шаг sast; входы не заменены")
+        rows.append({"tool": "semgrep", "rule": rule, "file": _rel(r["path"]), "line": r["start"]["line"],
+                     "cwe": [re.sub(r"\D", "", c) for c in meta.get("cwe") or []],
+                     "severity": SEVERITY.get(r["extra"]["severity"].upper(), "Low"),
+                     "category": f"{rule}: {meta.get('message', '')}"})
+    return rows
+
+
+def _bandit_rows(data: dict, path: Path, codebases: list[dict], rules_meta: dict) -> list[dict]:
+    return [{"tool": "bandit", "rule": r["test_id"], "file": _rel(r["filename"]), "line": r["line_number"],
+             "cwe": [str(cwe)] if (cwe := (r.get("issue_cwe") or {}).get("id")) else [],
+             "severity": SEVERITY.get(r["issue_severity"].upper(), "Low"),
+             "category": f"{r['test_id']} {r['test_name']}"} for r in data["results"]]
+
+
+def _gosec_rows(data: dict, path: Path, codebases: list[dict], rules_meta: dict) -> list[dict]:
+    cb = next((c for c in codebases if c["name"] == path.stem[len("gosec-"):]), None)
+    prefix = (cb or {}).get("path", "").strip("/")
+    rows = []
+    for r in data["Issues"]:
+        rule = r["rule_id"]
+        file = _rel(r["file"])
+        rows.append({"tool": "gosec", "rule": rule, "file": f"{prefix}/{file}" if prefix else file,
+                     "line": int(r["line"].split("-")[0]),
+                     "cwe": [GOSEC_CWE.get(rule, (r.get("cwe") or {}).get("id") or "")],
+                     "severity": SEVERITY.get(r["severity"].upper(), "Low"),
+                     "category": f"{rule} {GOSEC_TEXT.get(rule, 'Правило gosec')}"})
+    return rows
+
+
+def sast_entries(reports: Path, codebases: list[dict], rules_meta: dict) -> tuple[list[dict], dict]:
+    """Записи SAST из сырых отчётов: (записи, сведения об отборе). Повреждённый отчёт – отказ с именем файла."""
     raw: list[dict] = []
-    semgrep = reports / "semgrep.json"
-    if semgrep.is_file():
-        for r in json.loads(semgrep.read_text(encoding="utf-8")).get("results") or []:
-            rule = str(r.get("check_id") or "")
-            rule = rule[rule.index("lt."):] if "lt." in rule else rule
-            meta = rules_meta.get(rule) or {}
-            raw.append({"tool": "semgrep", "rule": rule, "file": _rel(r.get("path")),
-                        "line": int((r.get("start") or {}).get("line") or 0),
-                        "cwe": [re.sub(r"\D", "", c) for c in meta.get("cwe") or []],
-                        "severity": SEVERITY.get(str((r.get("extra") or {}).get("severity")).upper(), "Low"),
-                        "category": f"{rule}: {meta.get('message', '')}"})
-    bandit = reports / "bandit.json"
-    if bandit.is_file():
-        for r in json.loads(bandit.read_text(encoding="utf-8") or "{}").get("results") or []:
-            raw.append({"tool": "bandit", "rule": str(r.get("test_id")), "file": _rel(r.get("filename")),
-                        "line": int(r.get("line_number") or 0),
-                        "cwe": [str((r.get("issue_cwe") or {}).get("id") or "")] if r.get("issue_cwe") else [],
-                        "severity": SEVERITY.get(str(r.get("issue_severity")).upper(), "Low"),
-                        "category": f"{r.get('test_id')} {r.get('test_name')}"})
-    for g in sorted(reports.glob("gosec-*.json")):
-        cb_name = g.stem[len("gosec-"):]
-        cb = next((c for c in codebases if c["name"] == cb_name), None)
-        prefix = (cb or {}).get("path", "").strip("/")
-        for r in json.loads(g.read_text(encoding="utf-8") or "{}").get("Issues") or []:
-            rule = str(r.get("rule_id"))
-            file = _rel(r.get("file"))
-            raw.append({"tool": "gosec", "rule": rule, "file": f"{prefix}/{file}" if prefix else file,
-                        "line": int(str(r.get("line") or "0").split("-")[0] or 0),
-                        "cwe": [GOSEC_CWE.get(rule, str((r.get("cwe") or {}).get("id") or ""))],
-                        "severity": SEVERITY.get(str(r.get("severity")).upper(), "Low"),
-                        "category": f"{rule} {GOSEC_TEXT.get(rule, 'Правило gosec')}"})
+    for path in report_files(reports):
+        tool = {"semgrep": "Semgrep", "bandit": "Bandit"}.get(path.stem, "gosec")
+        try:
+            data = report_data(path.read_bytes(), tool)[0]
+        except ReportError as e:
+            raise RuntimeError(f"{path}: {e} – повторите шаг sast; входы не заменены") from None
+        raw += {"Semgrep": _semgrep_rows, "Bandit": _bandit_rows, "gosec": _gosec_rows}[tool](data, path, codebases,
+                                                                                             rules_meta)
     dropped = {"вендорские и собранные файлы": 0, "тесты": 0, "повтор той же строки": 0, "сверх предела": 0}
     by_rule: dict[tuple[str, str], list[dict]] = defaultdict(list)
     seen: set[tuple[str, str, int]] = set()
@@ -111,6 +268,7 @@ def sast_entries(reports: Path, codebases: list[dict], rules_meta: dict) -> tupl
             continue
         cb, inner = _codebase_of(e["file"], codebases)
         if not cb:
+            dropped["вне кодовых баз примера"] = dropped.get("вне кодовых баз примера", 0) + 1
             continue
         key = (cb, inner, e["line"])
         if key in seen:

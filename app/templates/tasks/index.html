@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block page %}tasks{% endblock %}
+{% block title %}{{ _("Задачи") }} · {{ _("Локальный триаж") }}{% endblock %}
+{% block crumbs %}<a href="/">{{ _("Проекты") }}</a><span aria-hidden="true"> / </span><span aria-current="page">{{ _("Задачи") }}</span>{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ _("Задачи") }}</h1>
+<p class="page-sub">{{ _("Всё, что выполняется долго: разбор находок моделью, исследование компонентов, загрузка справочника, скачивание примеров. Если скрыть полосу хода или уйти со страницы, задача продолжается – она остаётся в этом списке.") }}</p></div>
+<div class="actions"><a class="btn" href="/journal">{{ _("Все прогоны – в «Журнале»") }}</a></div></div>
+<p class="callout callout-warn" id="tasks-stale" role="status" hidden>{{ _("Нет связи с приложением: список может быть устаревшим. Проверяем снова каждые 5 секунд.") }}</p>
+<div id="tasks-lists">{% include "tasks/lists.html" %}</div>
+{% if hub_error %}
+<p class="callout callout-warn" data-source-failed="hub"><strong>{{ _("Не удалось прочитать список проектов со связью с Hub.") }}</strong> {{ hub_error }} {{ _("Чтение из Hub в этот список не входит: его ход – на странице проекта, шаг «Состояние Hub».") }}</p>
+{% elif hub_projects %}
+<p class="field-hint" id="tasks-hub">{{ _("Чтение из Hub в этот список не входит. Его ход – на странице проекта, шаг «Состояние Hub»:") }} {% for p in hub_projects %}<a href="/projects/{{ p.id }}#step-hub">{{ p.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+{% endif %}
+{% endblock %}

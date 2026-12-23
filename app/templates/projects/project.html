@@ -98,7 +98,7 @@
   <div class="field" id="external-mark">
     <span class="field-label">{{ _("Код внешнему провайдеру") }}</span>
     {% if project.external_allowed %}
-    <p class="small">{{ _("Отметка «код не секретный» стоит с") }} <time datetime="{{ project.external_confirmed_at }}">{{ project.external_confirmed_at|ts }}</time>{{ _(": код находок этого проекта может уходить внешнему провайдеру прогоном на внешнем профиле.") }} {{ _("Обоснование: «{reason}».", reason=external_reason_display or project.external_reason) }}</p>
+    <p class="small">{{ _("Отметка «код не секретный» стоит с") }} <time datetime="{{ project.external_confirmed_at }}">{{ project.external_confirmed_at|ts }}</time>{{ _(". При разборе, пересмотре вердикта и вопросе к модели код находок этого проекта может уходить внешнему провайдеру.") }} {{ _("Обоснование: «{reason}».", reason=external_reason_display or project.external_reason) }}</p>
     <form method="post" action="/projects/{{ project.id }}/external/clear" class="actions">
       <button type="submit" class="btn btn-ghost" data-confirm="{{ _("Снять отметку? Код проекта перестанет уходить внешнему провайдеру; идущий прогон на внешнем профиле встанет на паузу.") }}">{{ _("Снять отметку") }}</button>
     </form>
@@ -256,7 +256,7 @@
     </div>
   </form>
   {% endif %}
-  {% if nameless %}<p class="muted small">{{ _("{n} {findings} без кодовой базы", n=nameless.total, findings=nameless.total|plural("находка", "находки", "находок")) }}{% set kinds = [] %}{% if nameless.sast %}{% set kinds = kinds + ["SAST " ~ nameless.sast] %}{% endif %}{% if nameless.sca %}{% set kinds = kinds + ["SCA " ~ nameless.sca] %}{% endif %}{% if nameless.dast %}{% set kinds = kinds + ["DAST " ~ nameless.dast] %}{% endif %} ({{ kinds|join(", ") }}){% if nameless.sast %} – {{ _("для SAST без кодовой базы модель увидит только строку из выгрузки") }}{% else %} – {{ _("клон не нужен") }}{% endif %}.</p>{% endif %}
+  {% if nameless %}<p class="muted small">{{ _("{n} {findings} без кодовой базы", n=nameless.total, findings=nameless.total|plural("находка", "находки", "находок")) }}{% set kinds = [] %}{% if nameless.sast %}{% set kinds = kinds + ["SAST " ~ nameless.sast] %}{% endif %}{% if nameless.sca %}{% set kinds = kinds + ["SCA " ~ nameless.sca] %}{% endif %}{% if nameless.dast %}{% set kinds = kinds + ["DAST " ~ nameless.dast] %}{% endif %} ({{ kinds|join(", ") }}){% if nameless.sast %} – {{ _("для SAST без кодовой базы модель увидит код из выгрузки") }}{% else %} – {{ _("клон не нужен") }}{% endif %}.</p>{% endif %}
 
   {% if snapshots.sast %}
   {% set with_snapshot = snapshots.code + snapshots.line + snapshots.empty %}
@@ -302,14 +302,14 @@
       <button type="submit" class="btn btn-small" id="attach-clones" data-confirm="{{ _("Подключить клоны снова? Приложение снова будет читать их папки. Если там теперь другой код (другая ревизия), сохранённые срезы этих кодовых баз удалятся, а отметки «Проверено» у их находок снимутся.") }}">{{ _("Подключить клоны снова") }}</button>
     </form>
     {% endif %}
-    {% if snapshots.unmapped %}<p class="small muted" id="snapshots-unmapped">{{ _("Ещё {n} {findings} SAST без среза – у их кодовых баз нет папки с клоном: модель увидит только строку из выгрузки.", n=snapshots.unmapped, findings=snapshots.unmapped|plural("находка", "находки", "находок")) }}</p>{% endif %}
+    {% if snapshots.unmapped %}<p class="small muted" id="snapshots-unmapped">{{ _("Ещё {n} {findings} SAST без среза – у их кодовых баз нет папки с клоном: модель увидит код из выгрузки.", n=snapshots.unmapped, findings=snapshots.unmapped|plural("находка", "находки", "находок")) }}</p>{% endif %}
   </div>
   {% endif %}
 
   {% if to_clone %}
   <div class="callout">
     <h3>{{ _("Клонировать только эти ({n})", n=to_clone|length) }}</h3>
-    <p>{{ _("По этим кодовым базам в выгрузке есть находки SAST, а папки с клоном нет.") }} {% if demo_repos_root %}{{ _("Подключите отдельный рабочий корень способом выше, затем выберите папку с клонами.") }}{% else %}{{ _("Клонируйте их в") }} <span class="mono break">{{ clone_into }}</span> {{ _("или выберите папку, где они уже лежат.") }}{% endif %} {{ _("Имена в Hub и в GitLab могут отличаться. Доклонировали – обновите эту страницу, проверьте подставленные папки и нажмите «Сохранить соответствие». Без клона модель видит только строку кода из выгрузки.") }}</p>
+    <p>{{ _("По этим кодовым базам в выгрузке есть находки SAST, а папки с клоном нет.") }} {% if demo_repos_root %}{{ _("Подключите отдельный рабочий корень способом выше, затем выберите папку с клонами.") }}{% else %}{{ _("Клонируйте их в") }} <span class="mono break">{{ clone_into }}</span> {{ _("или выберите папку, где они уже лежат.") }}{% endif %} {{ _("Имена в Hub и в GitLab могут отличаться. Доклонировали – обновите эту страницу, проверьте подставленные папки и нажмите «Сохранить соответствие». Без клона и сохранённого среза модель видит код из выгрузки.") }}</p>
     <pre class="clone-list" id="clone-list">{{ to_clone|join("\n") }}</pre>
     <button type="button" class="btn btn-small" data-copy-target="clone-list">{{ icon("copy") }}{{ _("Скопировать список") }}</button>
     <span class="copy-status" role="status" aria-live="polite"></span>
@@ -370,7 +370,7 @@
 <section class="step" id="step3" aria-labelledby="step3-title">
   {% set step3_done = stats.sast and stats.with_verdict >= stats.sast %}
   <div class="step-head"><span class="step-no{% if step3_done %} step-done{% endif %}" aria-hidden="true">{{ "✓" if step3_done else "3" }}</span><h2 id="step3-title">{{ _("Триаж SAST моделью") }}</h2></div>
-  <p class="hint">{{ _("Модель разбирает находки SAST по одной: сначала срочные, затем по критичности; дубли идут рядом и берут готовый вердикт.") }}{% if run_profile %} {{ _("Сервер:") }} <span class="mono" id="run-server">{{ run_profile.base_url }}</span>{% if ollama_version %}, {% if run_profile.kind == "ollama" %}Ollama {% endif %}{{ ollama_version }}{% endif %} – {{ _("профили и адреса – в") }} <a href="/settings/providers">{{ _("«Провайдерах моделей»") }}</a>.{% endif %}</p>
+  <p class="hint">{{ _("Модель разбирает находки SAST по одной: сначала срочные, затем по критичности, дубли – рядом.") }}{% if run_profile %} {{ _("Сервер:") }} <span class="mono" id="run-server">{{ run_profile.base_url }}</span>{% if ollama_version %}, {% if run_profile.kind == "ollama" %}Ollama {% endif %}{{ ollama_version }}{% endif %} – {{ _("профили и адреса – в") }} <a href="/settings/providers">{{ _("«Провайдерах моделей»") }}</a>.{% endif %}</p>
   <form method="post" action="/projects/{{ project.id }}/provider" class="inline-form" id="project-provider-form" data-autosubmit>
     <label class="field">
       <span class="field-label">{{ _("Профиль модели") }}</span>
