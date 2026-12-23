@@ -382,7 +382,7 @@ def plain(text: str) -> str:
 
 def reader_texts(root: Path) -> dict[str, str]:
     """Тексты, которые читает человек: документы (без ADR, журналов и истории изменений), страницы, сценарии, каталог."""
-    paths = [root / "README.md", root / "npm/README.md", *root.glob("docs/*.md"), *root.glob("app/templates/**/*.html"),
+    paths = [*root.glob("README*.md"), root / "npm/README.md", *root.glob("docs/*.md"), *root.glob("app/templates/**/*.html"),
              *root.glob("app/static/*.js"), *root.glob("app/locales/en/*.json")]
     return {p.relative_to(root).as_posix(): plain(p.read_text(encoding="utf-8")) for p in paths}
 
@@ -397,6 +397,7 @@ def test_retired_phrases_do_not_come_back():
     assert len(retired_in(planted)) == 1  # проверка видит фразу через перенос и разметку
     assert all(phrase == plain(phrase) for phrases in RETIRED.values() for phrase in phrases)
     texts = reader_texts(ROOT)
+    assert {"README.md", "npm/README.md"} <= set(texts) and ("README.ru.md" in texts) == (ROOT / "README.ru.md").is_file()
     assert len([n for n in texts if n.startswith("docs/")]) > 20 and len([n for n in texts if n.endswith(".html")]) > 50
     assert not retired_in(texts), "\n".join(retired_in(texts))
 
@@ -443,5 +444,7 @@ CANON = {
 
 def test_rules_are_worded_the_same_in_every_place():
     texts = reader_texts(ROOT)
+    if (ROOT / "README.ru.md").is_file():  # открытый снимок: русский README лежит в README.ru.md, README.md – английский
+        texts["README.md"] = plain((ROOT / "README.ru.md").read_text(encoding="utf-8"))
     missing = [(name, phrase) for phrase, names in CANON.items() for name in names if plain(phrase) not in texts[name]]
     assert not missing, missing
